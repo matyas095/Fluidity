@@ -1,0 +1,166 @@
+# Builds the app for Windows, Linux and macOS and publishes a GitHub release when a version tag (v1.2.3) is
+# pushed — create and push the tag with scripts/release.sh. The version of the app is taken from the tag.
+name: Tag Release
+
+# the title of each run in the Actions list: "Tag Release v0.2.0"
+run-name: Tag Release ${{ github.event.inputs.tag || github.ref_name }}
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  # run it by hand for an existing tag (e.g. to rebuild a failed release)
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to build and release (e.g. v0.2.0)"
+        required: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.event.inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # `asset`: the part of the file names that says the system. GitHub lists a release's files sorted by name,
+        # so the number puts them in this order: Windows, Linux, macOS Apple Silicon, macOS Intel
+        # (Fluidity_0.2.0_1-Windows_x64-setup.exe, …_1-Windows_x64.msi, …_2-Linux_x64.AppImage, …)
+        include:
+          - name: Windows
+            os: windows-latest
+            args: ""
+            asset: 1-Windows_x64
+          - name: Linux
+            os: ubuntu-22.04
+            args: ""
+            asset: 2-Linux_x64
+          - name: macOS (Apple Silicon)
+            os: macos-latest
+            args: "--target aarch64-apple-darwin"
+            rust-targets: aarch64-apple-darwin
+            asset: 3-macOS-Apple-Silicon
+          - name: macOS (Intel)
+            os: macos-latest
+            args: "--target x86_64-apple-darwin"
+            rust-targets: x86_64-apple-darwin
+            asset: 4-macOS-Intel
+    runs-on: ${{ matrix.os }}
+    env:
+      TAG: ${{ github.event.inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+
+      - name: Version from the tag
+        shell: bash
+        run: |
+          VERSION="${TAG#v}"
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Tag '$TAG' is not a version like v1.2.3"
+            exit 1
+          fi
+          # for the later steps — $GITHUB_ENV only reaches *later* steps, so the script below gets it directly
+          # (without that it read `undefined` and wrote version = "undefined" into Cargo.toml)
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          export VERSION
+          # the built app reports this version (the in-app update check compares it with the latest release)
+          node -e '
+            const fs = require("fs");
+            const v = process.env.VERSION;
+            if (!v) throw new Error("VERSION is not set");
+            for (const f of ["package.json", "src-tauri/tauri.conf.json"]) {
+              const j = JSON.parse(fs.readFileSync(f, "utf8"));
+              j.version = v;
+              fs.writeFileSync(f, JSON.stringify(j, null, 2) + "\n");
+            }
+            const cargo = "src-tauri/Cargo.toml";
+            const text = fs.readFileSync(cargo, "utf8");
+            // the first `version =` is the [package] one (dependencies are written inline)
+            if (!/^version = ".*"$/m.test(text)) throw new Error("no version line in Cargo.toml");
+            fs.writeFileSync(cargo, text.replace(/^version = ".*"$/m, `version = "${v}"`));
+            console.log(`version ${v} → package.json, tauri.conf.json, Cargo.toml`);
+          '
+
+      # A new release is created as a DRAFT and goes public only when you publish it on GitHub (Releases → Edit →
+      # Publish release). A release that is already public stays public (e.g. when rebuilding a tag).
+      - name: Draft unless the release is already published
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            echo "$TAG is already published: it stays published"
+            echo "RELEASE_DRAFT=false" >> "$GITHUB_ENV"
+          else
+            echo "RELEASE_DRAFT=true" >> "$GITHUB_ENV"
+          fi
+
+      - name: Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libssl-dev libxdo-dev
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust-targets }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+          key: ${{ matrix.rust-targets || matrix.os }}
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Build and upload to the release
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: ${{ env.TAG }}
+          releaseName: Fluidity ${{ env.TAG }}
+          releaseBody: |
+            ## Download
+
+            The files are listed by system: **1** Windows, **2** Linux, **3** macOS Apple Silicon, **4** macOS Intel.
+
+            | System | File |
+            |---|---|
+            | Windows | `*_1-Windows_x64-setup.exe` (installer) or `*_1-Windows_x64.msi` |
+            | Linux | `*_2-Linux_x64.AppImage` (any distribution: `chmod +x` and run), `*.deb` (Debian/Ubuntu) or `*.rpm` (Fedora) |
+            | macOS, Apple Silicon (M1–M4) | `*_3-macOS-Apple-Silicon.dmg` |
+            | macOS, Intel | `*_4-macOS-Intel.dmg` |
+
+            (`*.app.tar.gz`: the same macOS app, packed — the `.dmg` is the one to install.)
+
+            Fluidity is a front-end: install the VPN software it drives. **OpenVPN** is needed for `.ovpn` files and
+            **WireGuard** for WireGuard `.conf` files (Linux: `sudo apt install openvpn wireguard-tools`; macOS:
+            `brew install openvpn wireguard-tools`; Windows: the official OpenVPN and WireGuard installers).
+            Connecting asks for administrator rights (polkit / UAC / macOS password prompt).
+
+            The Windows apps are not code-signed: SmartScreen may ask to confirm ("More info" → "Run anyway"). The macOS
+            apps are signed ad hoc, not notarized: open the app with right-click → Open the first time (or run
+            `xattr -cr "/Applications/Fluidity.app"`).
+
+            When `SHA256SUMS` and `SHA256SUMS.asc` are attached, check a download with GPG:
+            `gpg --import fluidity-signing-key.asc` (once), then
+            `gpg --verify SHA256SUMS.asc SHA256SUMS` and `sha256sum --ignore-missing -c SHA256SUMS`.
+          releaseDraft: ${{ env.RELEASE_DRAFT == 'true' }}
+          prerelease: ${{ contains(env.TAG, '-') }}
+          args: ${{ matrix.args }}
+          # one name scheme for every file, sorted by system (see `asset` above); [setup] = "-setup" for the .exe
+          assetNamePattern: Fluidity_[version]_${{ matrix.asset }}[setup][ext]

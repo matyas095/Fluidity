@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Fluidity</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <nav class="strip" id="tabs">
+    <button class="tab active" data-page="connections"><span class="ico">&#127760;</span>Connections</button>
+    <button class="tab" data-page="general"><span class="ico">&#9881;</span>General</button>
+    <button class="tab" data-page="appearance"><span class="ico">&#127912;</span>Appearance</button>
+    <button class="tab" data-page="advanced"><span class="ico">&#128295;</span>Advanced</button>
+    <span class="grow"></span>
+    <button class="tab" data-page="about"><span class="ico">&#9432;</span>About</button>
+  </nav>
+
+  <main>
+    <section class="page active" id="page-connections">
+      <div class="list" id="list" tabindex="0"></div>
+      <div class="bottombar">
+        <div class="group">
+          <button id="btn-add" title="Import">+&#9662;</button>
+          <button id="btn-remove" title="Remove">&minus;</button>
+        </div>
+        <span class="grow"></span>
+        <button id="btn-gear" title="Actions">&#9881;&#9662;</button>
+        <button id="btn-edit">Edit</button>
+      </div>
+    </section>
+
+    <section class="page" id="page-general">
+      <div class="card">
+        <h3>Startup</h3>
+        <label class="row">Auto-connect on launch <select id="s-autoconnect"></select></label>
+        <h3>Behaviour</h3>
+        <label class="row">Disconnect all when closing the window <input type="checkbox" id="s-quit" /></label>
+        <label class="row">Confirm before disconnecting <input type="checkbox" id="s-confirm" /></label>
+      </div>
+    </section>
+
+    <section class="page" id="page-appearance">
+      <div class="card">
+        <h3>Theme</h3>
+        <label class="row">Colour scheme
+          <select id="s-theme"><option value="dark">Dark Blue</option><option value="light">Light</option></select>
+        </label>
+      </div>
+    </section>
+
+    <section class="page" id="page-advanced">
+      <div class="card">
+        <h3>OpenVPN</h3>
+        <label class="row">Executable <input type="text" id="s-bin" spellcheck="false" /></label>
+        <label class="row">Extra arguments <input type="text" id="s-extra" spellcheck="false" /></label>
+        <div class="row"><span>Installed version</span><span class="dim" id="s-version">…</span></div>
+        <p class="dim small">Applied the next time a connection starts. The WireGuard tools are looked up automatically.</p>
+        <h3>Files</h3>
+        <div class="row"><span>Settings folder</span><span class="dim mono" id="s-dir"></span></div>
+      </div>
+    </section>
+
+    <section class="page center" id="page-about">
+      <img src="logo.svg" width="96" height="96" alt="" />
+      <h2>Fluidity</h2>
+      <p class="dim">OpenVPN and WireGuard client<br />Unofficial, personal-use clone.</p>
+    </section>
+  </main>
+
+  <div id="menu" class="menu hidden"></div>
+  <div id="overlay" class="overlay hidden"><div class="dialog" id="dialog"></div></div>
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="app.js"></script>
+</body>
+</html>

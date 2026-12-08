@@ -1,0 +1,5 @@
+# shell scripts keep LF line endings on every system (bash on Windows / Git Bash fails on CRLF)
+*.sh text eol=lf
+# Windows batch files need CRLF
+*.cmd text eol=crlf
+*.ps1 text eol=crlf

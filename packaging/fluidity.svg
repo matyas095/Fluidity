@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <defs>
+    <radialGradient id="sphere" cx="35%" cy="28%" r="85%">
+      <stop offset="0" stop-color="#7fe7f7"/><stop offset="0.4" stop-color="#2f9be8"/><stop offset="1" stop-color="#0b3578"/>
+    </radialGradient>
+    <linearGradient id="drop" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#cfeaff"/>
+    </linearGradient>
+    <linearGradient id="gloss" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fff" stop-opacity=".7"/><stop offset="1" stop-color="#fff" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="badge" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#4ccf55"/><stop offset="1" stop-color="#2a8f31"/>
+    </linearGradient>
+    <clipPath id="c"><circle cx="124" cy="124" r="108"/></clipPath>
+    <clipPath id="d"><path id="dp" d="M124 34C124 34 66 104 66 150a58 58 0 0 0 116 0C182 104 124 34 124 34Z"/></clipPath>
+  </defs>
+  <circle cx="124" cy="132" r="108" fill="#000" opacity=".18"/>
+  <circle cx="124" cy="124" r="108" fill="url(#sphere)"/>
+  <!-- flowing streams in the background -->
+  <g clip-path="url(#c)" fill="none" stroke="#fff" stroke-opacity=".28" stroke-width="4" stroke-linecap="round">
+    <path d="M10 92c40-24 70 24 114 0s74-24 122 0"/>
+    <path d="M10 168c40-24 70 24 114 0s74-24 122 0"/>
+  </g>
+  <!-- the drop -->
+  <path d="M124 34C124 34 66 104 66 150a58 58 0 0 0 116 0C182 104 124 34 124 34Z" fill="url(#drop)"/>
+  <g clip-path="url(#d)">
+    <path d="M60 146c22-16 40 16 64 0s40-16 64 0V220H60Z" fill="#2f9be8" opacity=".9"/>
+    <path d="M60 168c22-16 40 16 64 0s40-16 64 0V220H60Z" fill="#0b3578" opacity=".55"/>
+  </g>
+  <ellipse cx="100" cy="66" rx="58" ry="34" fill="url(#gloss)"/>
+  <circle cx="124" cy="124" r="106" fill="none" stroke="#0a2d63" stroke-opacity=".5" stroke-width="3"/>
+  <!-- padlock badge -->
+  <circle cx="190" cy="190" r="48" fill="url(#badge)" stroke="#fff" stroke-width="6"/>
+  <path d="M174 186v-7a16 16 0 0 1 32 0v7" fill="none" stroke="#fff" stroke-width="8" stroke-linecap="round"/>
+  <rect x="167" y="185" width="46" height="34" rx="7" fill="#fff"/>
+  <circle cx="190" cy="198" r="5.5" fill="#2a8f31"/>
+  <rect x="187.3" y="200" width="5.4" height="10" rx="2" fill="#2a8f31"/>
+</svg>
