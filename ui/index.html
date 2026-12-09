@@ -18,6 +18,7 @@
 
   <main>
     <section class="page active" id="page-connections">
+      <div class="banner hidden" id="banner"></div>
       <div class="list" id="list" tabindex="0"></div>
       <div class="bottombar">
         <div class="group">
@@ -37,6 +38,8 @@
         <h3>Behaviour</h3>
         <label class="row">Disconnect all when closing the window <input type="checkbox" id="s-quit" /></label>
         <label class="row">Confirm before disconnecting <input type="checkbox" id="s-confirm" /></label>
+        <h3>Updates</h3>
+        <label class="row">Check for updates on launch <input type="checkbox" id="s-updates" /></label>
       </div>
     </section>
 
@@ -51,11 +54,15 @@
 
     <section class="page" id="page-advanced">
       <div class="card">
+        <h3>System check <button id="btn-recheck" class="small-btn">Check again</button></h3>
+        <div id="reqs"></div>
         <h3>OpenVPN</h3>
         <label class="row">Executable <input type="text" id="s-bin" spellcheck="false" /></label>
         <label class="row">Extra arguments <input type="text" id="s-extra" spellcheck="false" /></label>
         <div class="row"><span>Installed version</span><span class="dim" id="s-version">…</span></div>
         <p class="dim small">Applied the next time a connection starts. The WireGuard tools are looked up automatically.</p>
+        <h3>Updates</h3>
+        <label class="row">Update repository (owner/repo) <input type="text" id="s-repo" spellcheck="false" placeholder="built-in" /></label>
         <h3>Files</h3>
         <div class="row"><span>Settings folder</span><span class="dim mono" id="s-dir"></span></div>
       </div>
@@ -65,6 +72,9 @@
       <img src="logo.svg" width="96" height="96" alt="" />
       <h2>Fluidity</h2>
       <p class="dim">OpenVPN and WireGuard client<br />Unofficial, personal-use clone.</p>
+      <p class="dim" id="about-version"></p>
+      <button id="btn-update">Check for updates</button>
+      <p class="dim small" id="update-status"></p>
     </section>
   </main>
 

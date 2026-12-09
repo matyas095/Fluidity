@@ -89,3 +89,20 @@ input[type=checkbox] { appearance: none; -webkit-appearance: none; width: 18px; 
 input[type=checkbox]:checked { background: var(--sel-b); border-color: var(--sel-b); }
 input[type=checkbox]:checked::after { content: ""; width: 4px; height: 8px; border: solid #fff; border-width: 0 2px 2px 0; transform: rotate(45deg) translate(-1px, -1px); }
 .row input[type=text]::placeholder, .dialog input::placeholder { color: var(--dim); }
+
+/* system check */
+.banner { margin-bottom: 8px; padding: 8px 12px; border-radius: 6px; background: #5a3b0f; color: #ffd9a0; border: 1px solid #8a5a1a; cursor: pointer; }
+[data-theme="light"] .banner { background: #fff3d6; color: #6b4300; border-color: #e0b866; }
+.req { display: flex; gap: 10px; padding: 6px 0; align-items: flex-start; }
+.req .mark { width: 18px; height: 18px; border-radius: 50%; flex: none; display: grid; place-items: center; color: #fff; font-size: 11px; margin-top: 1px; }
+.req .mark.ok { background: var(--lock-on); } .req .mark.bad { background: #d9822b; }
+.req .what { flex: 1; } .req .what small { display: block; color: var(--dim); user-select: text; }
+.small-btn { margin-left: 10px; padding: 1px 8px; min-height: 0; font-size: 11px; text-transform: none; letter-spacing: 0; }
+
+/* updates */
+.bar { height: 8px; border-radius: 4px; background: var(--field); border: 1px solid var(--btn-line); overflow: hidden; }
+.bar > i { display: block; height: 100%; width: 0; background: linear-gradient(var(--sel-a), var(--sel-b)); transition: width .15s; }
+.warn { padding: 8px 10px; border-radius: 6px; background: #5a3b0f; color: #ffd9a0; border: 1px solid #8a5a1a; }
+[data-theme="light"] .warn { background: #fff3d6; color: #6b4300; border-color: #e0b866; }
+.notes { max-height: 150px; overflow: auto; white-space: pre-wrap; font-size: 12px; margin: 0; padding: 8px; border-radius: 4px;
+  background: var(--field); border: 1px solid var(--btn-line); user-select: text; }

@@ -3,14 +3,24 @@
   "productName": "Fluidity",
   "version": "1.0.0",
   "identifier": "dev.local.fluidity",
-  "build": { "frontendDist": "../ui" },
+  "build": {
+    "frontendDist": "../ui"
+  },
   "app": {
     "withGlobalTauri": true,
     "windows": [
-      { "label": "main", "title": "Fluidity", "width": 640, "height": 480,
-        "minWidth": 540, "minHeight": 400 }
+      {
+        "label": "main",
+        "title": "Fluidity",
+        "width": 640,
+        "height": 480,
+        "minWidth": 540,
+        "minHeight": 400
+      }
     ],
-    "security": { "csp": null }
+    "security": {
+      "csp": null
+    }
   },
   "bundle": {
     "active": true,
@@ -25,7 +35,20 @@
       "icons/icon.ico"
     ],
     "linux": {
-      "deb": { "depends": ["openvpn", "policykit-1"], "recommends": ["wireguard-tools"] }
+      "deb": {
+        "depends": [
+          "openvpn",
+          "wireguard-tools",
+          "policykit-1"
+        ]
+      },
+      "rpm": {
+        "depends": [
+          "openvpn",
+          "wireguard-tools",
+          "polkit"
+        ]
+      }
     }
   }
 }

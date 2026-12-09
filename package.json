@@ -6,7 +6,8 @@
     "tauri": "tauri",
     "dev": "tauri dev",
     "build": "tauri build",
-    "icons": "node scripts/make-icons.mjs && tauri icon src-tauri/icon-source.png"
+    "icons": "node scripts/make-icons.mjs && tauri icon src-tauri/icon-source.png",
+    "vpn:fetch": "node scripts/fetch-vpn-installers.mjs"
   },
   "devDependencies": {
     "@resvg/resvg-js": "^2.6.2",

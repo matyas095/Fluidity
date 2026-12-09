@@ -269,12 +269,125 @@ function bindSettings() {
     settings.openvpn_bin = e.target.value.trim() || "openvpn";
     await saveSettings();
     $("#s-version").textContent = await invoke("openvpn_version");
+    runCheck();
   };
+  $("#s-updates").checked = settings.check_updates;
+  $("#s-updates").onchange = (e) => ((settings.check_updates = e.target.checked), saveSettings());
+  $("#s-repo").value = settings.update_repo;
+  $("#s-repo").onchange = (e) => ((settings.update_repo = e.target.value.trim()), saveSettings());
   $("#s-extra").value = settings.extra_args;
   $("#s-extra").onchange = (e) => ((settings.extra_args = e.target.value), saveSettings());
   $("#s-autoconnect").onchange = (e) => ((settings.autoconnect = e.target.value), saveSettings());
   refreshAutoconnect();
 }
+
+// ---------- system check ----------
+async function runCheck() {
+  const reqs = await invoke("check_requirements");
+  $("#reqs").innerHTML = reqs
+    .map(
+      (r) => `<div class="req"><span class="mark ${r.ok ? "ok" : "bad"}">${r.ok ? "&#10003;" : "!"}</span>
+      <span class="what">${esc(r.label)} <span class="dim">· needed for ${esc(r.needed_for)}</span>
+      <small>${esc(r.ok ? r.detail : r.hint)}</small></span></div>`
+    )
+    .join("");
+  const missing = reqs.filter((r) => !r.ok);
+  const banner = $("#banner");
+  if (missing.length) {
+    banner.textContent = `Missing: ${missing.map((r) => r.label.split(":")[0]).join(", ")}. Click for how to install.`;
+    banner.classList.remove("hidden");
+  } else {
+    banner.classList.add("hidden");
+  }
+}
+$("#banner").onclick = () => document.querySelector('.tab[data-page="advanced"]').click();
+$("#btn-recheck").onclick = runCheck;
+
+// ---------- updates ----------
+const METHOD = {
+  installer: "The installer will start and replace this version.",
+  deb: "The new .deb is installed with your administrator password, then Fluidity restarts.",
+  rpm: "The new .rpm is installed with your administrator password, then Fluidity restarts.",
+  appimage: "This AppImage is replaced by the new one, then Fluidity restarts.",
+  dmg: "The disk image opens: drag Fluidity to Applications, replacing the old one.",
+};
+const fmtMB = (n) => (n / 1048576).toFixed(1) + " MB";
+
+async function checkForUpdate({ manual }) {
+  const status = $("#update-status");
+  if (manual) status.textContent = "Checking…";
+  let info;
+  try {
+    info = await invoke("check_update");
+  } catch (e) {
+    if (manual) status.textContent = String(e);
+    return;
+  }
+  if (!info.newer) {
+    if (manual) status.textContent = `You are up to date (version ${info.current}).`;
+    return;
+  }
+  if (manual) status.textContent = `Version ${info.latest} is available.`;
+  if (!manual && settings.skipped_version === info.latest) return; // chose to stay on this one
+  showUpdate(info);
+}
+
+function showUpdate(info) {
+  const active = items.some((i) => ["Connected", "Connecting", "Reconnecting"].includes(i.state));
+  const d = dialog(`<h2>Update available: ${esc(info.latest)}</h2>
+    <div class="dim">You have ${esc(info.current)}.${info.asset ? ` Download: ${esc(info.asset.name)} (${fmtMB(info.asset.size)}).` : ""}</div>
+    ${info.notes ? `<pre class="notes">${esc(info.notes)}</pre>` : ""}
+    ${info.asset ? `<div class="dim small">${esc(METHOD[info.method] || "")}</div>` : `<div class="warn">No file for this system was found in the release.</div>`}
+    ${active && info.asset ? `<div class="warn">Installing disconnects your active VPN connections.</div>` : ""}
+    <div class="actions">
+      <button id="u-stay">Stay on ${esc(info.current)}</button>
+      ${info.asset ? `<button id="u-ok" class="primary">Install ${esc(info.latest)}</button>`
+                   : `<button id="u-page" class="primary">Open release page</button>`}
+    </div>`);
+  d.querySelector("#u-stay").onclick = () => confirmStay(info);
+  if (info.asset) d.querySelector("#u-ok").onclick = () => installUpdate(info);
+  else d.querySelector("#u-page").onclick = () => call("open_url", { url: info.page });
+}
+
+function confirmStay(info) {
+  const d = dialog(`<h2>Stay on version ${esc(info.current)}?</h2>
+    <div class="warn">Version ${esc(info.latest)} may contain security fixes and bug fixes that you will not get. Staying on an old
+    version can leave known problems unfixed.</div>
+    <div class="dim small">You will not be asked about ${esc(info.latest)} again at launch. You can update at any time from About → Check for updates.</div>
+    <div class="actions"><button id="s-back" class="primary">Go back</button><button id="s-stay" class="danger">Stay on ${esc(info.current)}</button></div>`);
+  d.querySelector("#s-back").onclick = () => showUpdate(info);
+  d.querySelector("#s-stay").onclick = async () => {
+    settings.skipped_version = info.latest;
+    await saveSettings();
+    closeDialog();
+  };
+}
+
+async function installUpdate(info) {
+  const d = dialog(`<h2>Installing ${esc(info.latest)}</h2>
+    <div class="dim" id="u-msg">Downloading ${esc(info.asset.name)} …</div>
+    <div class="bar"><i id="u-bar"></i></div>`);
+  const un = await listen("update-progress", ({ payload }) => {
+    const pct = payload.total ? Math.min(100, (payload.done / payload.total) * 100) : 0;
+    d.querySelector("#u-bar").style.width = pct + "%";
+    d.querySelector("#u-msg").textContent = `Downloading… ${fmtMB(payload.done)} of ${fmtMB(payload.total)}`;
+  });
+  try {
+    d.querySelector("#u-msg").textContent = "Downloading…";
+    const msg = await invoke("install_update", { asset: info.asset });
+    un();
+    dialog(`<h2>Update</h2><div class="dim">${esc(msg)}</div><div class="actions"><button id="d-ok" class="primary">OK</button></div>`)
+      .querySelector("#d-ok").onclick = closeDialog;
+  } catch (e) {
+    un();
+    const d2 = dialog(`<h2>Update failed</h2><div class="warn">${esc(String(e))}</div>
+      <div class="dim small">Your current version was not changed unless the message says otherwise.</div>
+      <div class="actions"><button id="d-ok" class="primary">Close</button></div>`);
+    d2.querySelector("#d-ok").onclick = closeDialog;
+  }
+}
+
+$("#btn-update").onclick = () => checkForUpdate({ manual: true });
 
 // ---------- events ----------
 listen("vpn-state", ({ payload }) => {
@@ -295,6 +408,9 @@ listen("vpn-log", ({ payload }) => {
   applyTheme();
   await refresh();
   bindSettings();
+  runCheck();
+  invoke("app_version").then((v) => ($("#about-version").textContent = "Version " + v));
+  if (settings.check_updates) setTimeout(() => checkForUpdate({ manual: false }), 1500);
   $("#s-dir").textContent = await invoke("config_dir");
   invoke("openvpn_version").then((v) => ($("#s-version").textContent = v));
   if (settings.autoconnect && info(settings.autoconnect)) toggle(settings.autoconnect);

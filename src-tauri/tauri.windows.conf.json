@@ -1,0 +1,15 @@
+{
+  "bundle": {
+    "targets": ["nsis"],
+    "resources": {
+      "vpn-installers/openvpn.msi": "vpn-installers/openvpn.msi",
+      "vpn-installers/wireguard.msi": "vpn-installers/wireguard.msi"
+    },
+    "windows": {
+      "nsis": {
+        "installMode": "perMachine",
+        "installerHooks": "./windows/installer-hooks.nsh"
+      }
+    }
+  }
+}

@@ -32,16 +32,25 @@ the connection is up.
 
 ## Requirements
 
-Install the VPN software the app drives:
+Fluidity drives OpenVPN and WireGuard. The **System check** (Advanced tab) and a banner on the Connections page
+show what is missing, with the install command for your system.
 
-```bash
-# Debian / Ubuntu
-sudo apt install openvpn wireguard-tools policykit-1
-# macOS
-brew install openvpn wireguard-tools
-```
+- **Windows:** the setup bundles the official OpenVPN and WireGuard installers and asks at the end whether to install
+  them automatically (answer *No* to install them yourself; ones already installed are skipped). Uninstalling
+  Fluidity leaves them installed.
+- **Linux:** the `.deb` and `.rpm` depend on them, so the package manager installs them with Fluidity. Otherwise:
+  `sudo apt install openvpn wireguard-tools policykit-1`.
+- **macOS:** `brew install openvpn wireguard-tools`.
 
-Windows: the official OpenVPN and WireGuard installers.
+## Updates
+
+Fluidity checks the latest published GitHub release at launch (switch off in General) and from *About → Check for
+updates*. When a newer version exists you can **Install** it (the right file for your system is downloaded,
+checked against `SHA256SUMS` when the release has one, and replaces the current version; active VPN connections are
+closed first) or **Stay on the current version**, which shows a warning and stops asking about that version.
+
+Released builds know their repository from CI (`FLUIDITY_REPO`); for a local build set it in *Advanced → Update
+repository* (`owner/repo`).
 
 ## Develop
 
@@ -52,6 +61,7 @@ Needs Node 22+, Rust (stable) and, on Linux, the Tauri system packages
 npm install
 npm run dev        # run the app
 npm run build      # bundles in src-tauri/target/release/bundle/
+npm run vpn:fetch  # Windows only, before building: downloads the OpenVPN/WireGuard installers the setup bundles
 npm run icons      # regenerate src-tauri/icons from packaging/fluidity.svg
 ```
 

@@ -31,7 +31,7 @@ jobs:
       matrix:
         # `asset`: the part of the file names that says the system. GitHub lists a release's files sorted by name,
         # so the number puts them in this order: Windows, Linux, macOS Apple Silicon, macOS Intel
-        # (Fluidity_0.2.0_1-Windows_x64-setup.exe, …_1-Windows_x64.msi, …_2-Linux_x64.AppImage, …)
+        # (Fluidity_0.2.0_1-Windows_x64-setup.exe, …_2-Linux_x64.AppImage, …)
         include:
           - name: Windows
             os: windows-latest
@@ -126,10 +126,17 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
+      # the Windows setup bundles the official OpenVPN and WireGuard installers (hash-checked)
+      - name: Fetch the OpenVPN and WireGuard installers
+        if: runner.os == 'Windows'
+        run: node scripts/fetch-vpn-installers.mjs
+
       - name: Build and upload to the release
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # the app checks this repository's releases for updates
+          FLUIDITY_REPO: ${{ github.repository }}
         with:
           tagName: ${{ env.TAG }}
           releaseName: Fluidity ${{ env.TAG }}
@@ -140,10 +147,12 @@ jobs:
 
             | System | File |
             |---|---|
-            | Windows | `*_1-Windows_x64-setup.exe` (installer) or `*_1-Windows_x64.msi` |
+            | Windows | `*_1-Windows_x64-setup.exe` (installer; it offers to install OpenVPN and WireGuard for you) |
             | Linux | `*_2-Linux_x64.AppImage` (any distribution: `chmod +x` and run), `*.deb` (Debian/Ubuntu) or `*.rpm` (Fedora) |
             | macOS, Apple Silicon (M1–M4) | `*_3-macOS-Apple-Silicon.dmg` |
             | macOS, Intel | `*_4-macOS-Intel.dmg` |
+
+            The Windows setup asks whether to install OpenVPN and WireGuard for you (answer No to install them yourself).
 
             (`*.app.tar.gz`: the same macOS app, packed — the `.dmg` is the one to install.)
 

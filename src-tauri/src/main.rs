@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod store;
+mod update;
 mod vpn;
 
 use serde::Serialize;
@@ -205,6 +206,41 @@ fn openvpn_version(state: State<AppState>) -> String {
 }
 
 #[tauri::command]
+fn check_requirements(state: State<AppState>) -> Vec<vpn::Requirement> {
+    vpn::check(&state.settings.lock().unwrap())
+}
+
+#[tauri::command]
+async fn check_update(state: State<'_, AppState>) -> Result<update::UpdateInfo, String> {
+    let settings = state.settings.lock().unwrap().clone();
+    tauri::async_runtime::spawn_blocking(move || update::check(&settings))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn install_update(
+    asset: update::Asset,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    let mgr = state.mgr.clone();
+    tauri::async_runtime::spawn_blocking(move || update::install(&app, &mgr, &asset))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn open_url(url: String) -> Result<(), String> {
+    update::open_url(&url)
+}
+
+#[tauri::command]
+fn app_version() -> &'static str {
+    update::CURRENT
+}
+
+#[tauri::command]
 fn config_dir(state: State<AppState>) -> String {
     state.dir.to_string_lossy().to_string()
 }
@@ -244,7 +280,12 @@ fn main() {
             get_settings,
             set_settings,
             openvpn_version,
-            config_dir
+            config_dir,
+            check_requirements,
+            check_update,
+            install_update,
+            open_url,
+            app_version
         ])
         .run(tauri::generate_context!())
         .expect("error while running Fluidity");

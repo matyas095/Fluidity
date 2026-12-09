@@ -177,13 +177,10 @@ if ($Dry) {
 
     Section 'What GitHub Actions would build (.github/workflows/release.yml)'
     $file = "${Name}_$Version"
-    '{0,-24} {1}' -f '1 Windows', "${file}_1-Windows_x64-setup.exe, ${file}_1-Windows_x64.msi"
+    '{0,-24} {1}' -f '1 Windows', "${file}_1-Windows_x64-setup.exe (bundles OpenVPN + WireGuard installers)"
     '{0,-24} {1}' -f '2 Linux (ubuntu-22.04)', "${file}_2-Linux_x64.AppImage, ${file}_2-Linux_x64.deb, ${file}_2-Linux_x64.rpm"
     '{0,-24} {1}' -f '3 macOS (Apple Silicon)', "${file}_3-macOS-Apple-Silicon.dmg (+ .app.tar.gz)"
     '{0,-24} {1}' -f '4 macOS (Intel)', "${file}_4-macOS-Intel.dmg (+ .app.tar.gz)"
-    if ($Version -match '-' -and ($Version -replace '^[^-]*-', '') -notmatch '^[0-9]+$') {
-        Write-Host "  x Windows: the .msi build fails with the label '-$($Version -replace '^[^-]*-', '')' - use a number (e.g. $($Version -replace '-.*$', '')-1)"
-    }
     Write-Host "  It would be created as a DRAFT at $Url/releases - you publish it after checking the files"
     Write-Host "  Build progress: $Url/actions (about 15 minutes)"
 

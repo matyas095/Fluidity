@@ -63,3 +63,6 @@ Desktop.ini
 .env.*
 !.env.example
 *.local
+
+# Windows installers bundled into the setup (npm run vpn:fetch)
+src-tauri/vpn-installers/

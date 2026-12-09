@@ -56,6 +56,18 @@ fn push_log(app: &AppHandle, mgr: &Manager, name: &str, line: &str) {
 
 // ---------- tool lookup & elevation ----------
 
+/// Look a program up in PATH plus the sbin folders that are often missing from a user's PATH.
+fn which(name: &str) -> Option<PathBuf> {
+    let exe = if cfg!(windows) && !name.ends_with(".exe") { format!("{name}.exe") } else { name.to_string() };
+    let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
+        .map(|p| std::env::split_paths(&p).collect())
+        .unwrap_or_default();
+    for extra in ["/usr/sbin", "/sbin", "/usr/local/sbin", "/usr/local/bin", "/opt/homebrew/bin", "/opt/homebrew/sbin"] {
+        dirs.push(PathBuf::from(extra));
+    }
+    dirs.into_iter().map(|d| d.join(&exe)).find(|p| p.is_file())
+}
+
 fn resolve_tool(setting: &str, name: &str, candidates: &[&str]) -> String {
     if !setting.is_empty() && setting != name {
         return setting.into();
@@ -64,7 +76,13 @@ fn resolve_tool(setting: &str, name: &str, candidates: &[&str]) -> String {
         .iter()
         .find(|c| Path::new(c).exists())
         .map(|c| c.to_string())
+        .or_else(|| which(name).map(|p| p.to_string_lossy().to_string()))
         .unwrap_or_else(|| name.into())
+}
+
+fn tool_exists(path_or_name: &str) -> bool {
+    let p = Path::new(path_or_name);
+    if p.components().count() > 1 { p.is_file() } else { which(path_or_name).is_some() }
 }
 
 fn openvpn_bin(s: &Settings) -> String {
@@ -161,8 +179,15 @@ pub fn connect(
     if mgr.conns.lock().unwrap().contains_key(name) {
         return Err("already connected or connecting".into());
     }
+    let wg = store::is_wireguard(path);
+    if let Some(missing) = check(settings)
+        .into_iter()
+        .find(|r| !r.ok && (r.id == "elevation" || r.id == if wg { "wireguard" } else { "openvpn" }))
+    {
+        return Err(format!("{} is not installed. {}", missing.label, missing.hint));
+    }
     mgr.logs.lock().unwrap().insert(name.into(), Vec::new());
-    if store::is_wireguard(path) {
+    if wg {
         connect_wg(app, mgr, dir, name, path)
     } else {
         connect_ovpn(app, mgr, dir, name, path, creds, settings)
@@ -421,10 +446,21 @@ fn monitor(
 
 // ---------- WireGuard ----------
 
+fn wg_tool() -> String {
+    #[cfg(windows)]
+    {
+        resolve_tool("", "wireguard.exe", &[r"C:\Program Files\WireGuard\wireguard.exe"])
+    }
+    #[cfg(not(windows))]
+    {
+        resolve_tool("", "wg-quick", &["/opt/homebrew/bin/wg-quick", "/usr/local/bin/wg-quick"])
+    }
+}
+
 fn wg_command(verb: &str, cfg: &Path, iface: &str) -> (String, Vec<String>) {
     #[cfg(windows)]
     {
-        let bin = resolve_tool("", "wireguard.exe", &[r"C:\Program Files\WireGuard\wireguard.exe"]);
+        let bin = wg_tool();
         let args = if verb == "up" {
             vec!["/installtunnelservice".into(), cfg.to_string_lossy().to_string()]
         } else {
@@ -435,11 +471,7 @@ fn wg_command(verb: &str, cfg: &Path, iface: &str) -> (String, Vec<String>) {
     #[cfg(not(windows))]
     {
         let _ = iface;
-        let bin = resolve_tool(
-            "",
-            "wg-quick",
-            &["/opt/homebrew/bin/wg-quick", "/usr/local/bin/wg-quick"],
-        );
+        let bin = wg_tool();
         (bin, vec![verb.into(), cfg.to_string_lossy().to_string()])
     }
 }
@@ -527,5 +559,96 @@ pub fn version(settings: &Settings) -> String {
     match c.output() {
         Ok(o) => String::from_utf8_lossy(&o.stdout).lines().next().unwrap_or("").to_string(),
         Err(_) => "not found".into(),
+    }
+}
+
+// ---------- system check ----------
+
+#[derive(serde::Serialize)]
+pub struct Requirement {
+    pub id: &'static str,
+    pub label: String,
+    pub ok: bool,
+    pub detail: String,
+    pub hint: String,
+    pub needed_for: &'static str,
+}
+
+fn install_hint(linux: &str, mac: &str, windows: &str) -> String {
+    if cfg!(target_os = "macos") { mac } else if cfg!(windows) { windows } else { linux }.into()
+}
+
+/// Is everything installed that a connection needs?
+pub fn check(settings: &Settings) -> Vec<Requirement> {
+    let mut out = Vec::new();
+
+    let ovpn = openvpn_bin(settings);
+    let ovpn_ok = tool_exists(&ovpn);
+    out.push(Requirement {
+        id: "openvpn",
+        label: "OpenVPN".into(),
+        ok: ovpn_ok,
+        detail: if ovpn_ok { format!("{} ({ovpn})", version(settings)) } else { "not found".into() },
+        hint: install_hint(
+            "Install it: sudo apt install openvpn  (Fedora: sudo dnf install openvpn)",
+            "Install it: brew install openvpn",
+            "Install the OpenVPN Community edition: https://openvpn.net/community-downloads/",
+        ),
+        needed_for: ".ovpn connections",
+    });
+
+    let wg = wg_tool();
+    let wg_ok = tool_exists(&wg);
+    out.push(Requirement {
+        id: "wireguard",
+        label: "WireGuard".into(),
+        ok: wg_ok,
+        detail: if wg_ok { wg } else { "not found".into() },
+        hint: install_hint(
+            "Install it: sudo apt install wireguard-tools  (Fedora: sudo dnf install wireguard-tools)",
+            "Install it: brew install wireguard-tools",
+            "Install WireGuard for Windows: https://www.wireguard.com/install/",
+        ),
+        needed_for: "WireGuard .conf connections",
+    });
+
+    let (elev_name, elev_ok) = if cfg!(target_os = "macos") {
+        ("osascript", tool_exists("osascript"))
+    } else if cfg!(windows) {
+        ("PowerShell", tool_exists("powershell"))
+    } else {
+        ("pkexec (polkit)", tool_exists("pkexec"))
+    };
+    out.push(Requirement {
+        id: "elevation",
+        label: format!("Administrator prompt: {elev_name}"),
+        ok: elev_ok,
+        detail: if elev_ok { "available".into() } else { "not found".into() },
+        hint: install_hint(
+            "Install it: sudo apt install policykit-1  (Fedora: sudo dnf install polkit)",
+            "osascript ships with macOS: your system looks damaged",
+            "PowerShell ships with Windows: check that it is on your PATH",
+        ),
+        needed_for: "starting any connection",
+    });
+    out
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_programs_and_reports_missing_ones() {
+        assert!(which("sh").is_some());
+        assert!(which("definitely-not-installed-xyz").is_none());
+        assert!(tool_exists("/bin/sh") || tool_exists("/usr/bin/sh"));
+        assert!(!tool_exists("/nonexistent/openvpn"));
+        let mut s = Settings::default();
+        s.openvpn_bin = "/nonexistent/openvpn".into();
+        let r = check(&s);
+        let ids: Vec<_> = r.iter().map(|x| x.id).collect();
+        assert_eq!(ids, ["openvpn", "wireguard", "elevation"]);
+        assert!(!r[0].ok && r[0].hint.contains("openvpn"));
     }
 }

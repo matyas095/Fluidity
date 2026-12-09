@@ -15,6 +15,9 @@ pub struct Settings {
     pub confirm_disconnect: bool,
     pub openvpn_bin: String,
     pub extra_args: String,
+    pub check_updates: bool,
+    pub update_repo: String,
+    pub skipped_version: String,
 }
 
 impl Default for Settings {
@@ -26,6 +29,9 @@ impl Default for Settings {
             confirm_disconnect: false,
             openvpn_bin: "openvpn".into(),
             extra_args: String::new(),
+            check_updates: true,
+            update_repo: String::new(),
+            skipped_version: String::new(),
         }
     }
 }

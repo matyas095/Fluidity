@@ -183,15 +183,11 @@ if [[ $DRY == 1 ]]; then
     section "What GitHub Actions would build (.github/workflows/release.yml)"
     # the file names (assetNamePattern in the workflow): sorted by system on the release page
     FILE="Fluidity_${VERSION}"
-    printf '  %-24s %s\n' "1 Windows" "${FILE}_1-Windows_x64-setup.exe, ${FILE}_1-Windows_x64.msi"
+    printf '  %-24s %s\n' "1 Windows" "${FILE}_1-Windows_x64-setup.exe (bundles OpenVPN + WireGuard installers)"
     printf '  %-24s %s\n' "2 Linux (ubuntu-22.04)" "${FILE}_2-Linux_x64.AppImage, ${FILE}_2-Linux_x64.deb, ${FILE}_2-Linux_x64.rpm"
     printf '  %-24s %s\n' "3 macOS (Apple Silicon)" "${FILE}_3-macOS-Apple-Silicon.dmg (+ .app.tar.gz)"
     printf '  %-24s %s\n' "4 macOS (Intel)" "${FILE}_4-macOS-Intel.dmg (+ .app.tar.gz)"
     echo "  Release name: Fluidity $TAG$( [[ "$VERSION" == *-* ]] && echo " (pre-release)" )"
-    # the Windows .msi (WiX) accepts only a numeric pre-release label (0.2.0-1, not 0.2.0-beta.1)
-    if [[ "$VERSION" == *-* && ! "${VERSION#*-}" =~ ^[0-9]+$ ]]; then
-        echo "  ✗ Windows: the .msi build fails with the label '-${VERSION#*-}' — use a number (e.g. ${VERSION%%-*}-1)"
-    fi
     echo "  It would be created as a DRAFT at $URL/releases — you publish it after checking the files"
     echo "  Build progress: $URL/actions (about 15 minutes)"
     echo "  Signing: Windows unsigned; macOS ad hoc (not notarized)$( [[ $SIGN == 1 ]] && echo "; SHA256SUMS + GPG signature after the build (--sign)" || echo "; add --sign for SHA256SUMS + a GPG signature" )"
