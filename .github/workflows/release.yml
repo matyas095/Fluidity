@@ -47,7 +47,7 @@ jobs:
             rust-targets: aarch64-apple-darwin
             asset: 3-macOS-Apple-Silicon
           - name: macOS (Intel)
-            os: macos-latest
+            os: macos-15-intel # a real Intel runner: separate pool from the (scarce) Apple Silicon ones
             args: "--target x86_64-apple-darwin"
             rust-targets: x86_64-apple-darwin
             asset: 4-macOS-Intel
