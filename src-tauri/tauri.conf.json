@@ -39,14 +39,15 @@
         "depends": [
           "openvpn",
           "wireguard-tools",
-          "policykit-1"
+          "policykit-1", "libdbus-1-3"
         ]
       },
       "rpm": {
         "depends": [
           "openvpn",
           "wireguard-tools",
-          "polkit"
+          "polkit",
+          "dbus-libs"
         ]
       }
     }

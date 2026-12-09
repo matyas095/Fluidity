@@ -1,0 +1,27 @@
+# Flatpak sketch. A VPN client has to run openvpn / wg-quick / pkexec / nft on the HOST, which the sandbox forbids by
+# default; this manifest therefore uses --talk-name=org.freedesktop.Flatpak (flatpak-spawn --host) and wide access.
+# Review that before publishing anywhere: Flathub is unlikely to accept it as is. The Rust code calls the tools
+# directly and has no flatpak-spawn path yet, so this does NOT work as is.
+app-id: dev.local.fluidity
+runtime: org.gnome.Platform
+runtime-version: "47"
+sdk: org.gnome.Sdk
+command: fluidity
+finish-args:
+  - --share=network
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+  - --talk-name=org.freedesktop.Flatpak
+  - --talk-name=org.freedesktop.secrets
+  - --talk-name=org.freedesktop.Notifications
+modules:
+  - name: fluidity
+    buildsystem: simple
+    build-commands:
+      - ar x Fluidity.deb data.tar.gz && tar xf data.tar.gz -C /app --strip-components=2 ./usr
+    sources:
+      - type: file
+        url: https://github.com/OWNER/Fluidity/releases/download/vVERSION/Fluidity_VERSION_2-Linux_x64.deb
+        sha256: "0000000000000000000000000000000000000000000000000000000000000000"
+        dest-filename: Fluidity.deb

@@ -18,7 +18,9 @@
 
   <main>
     <section class="page active" id="page-connections">
+      <div class="banner danger hidden" id="ks-banner"></div>
       <div class="banner hidden" id="banner"></div>
+      <input type="search" id="search" class="search hidden" placeholder="Search connections…" spellcheck="false" />
       <div class="list" id="list" tabindex="0"></div>
       <div class="bottombar">
         <div class="group">
@@ -38,6 +40,19 @@
         <h3>Behaviour</h3>
         <label class="row">Disconnect all when closing the window <input type="checkbox" id="s-quit" /></label>
         <label class="row">Confirm before disconnecting <input type="checkbox" id="s-confirm" /></label>
+        <label class="row">Keep running in the tray when the window is closed <input type="checkbox" id="s-tray" /></label>
+        <label class="row">Start Fluidity when I log in (in the tray) <input type="checkbox" id="s-autostart" /></label>
+        <label class="row">Reconnect automatically if the connection drops <input type="checkbox" id="s-reconnect" /></label>
+        <label class="row">Desktop notifications (connected, dropped, problems) <input type="checkbox" id="s-notify" /></label>
+        <h3>Wi-Fi</h3>
+        <label class="row">Connect automatically on untrusted Wi-Fi <input type="checkbox" id="s-wifi" /></label>
+        <label class="row">Connection to use <select id="s-wifi-conn"></select></label>
+        <label class="row">Trusted networks (comma separated) <input type="text" id="s-trusted" spellcheck="false" placeholder="Home, Office" /></label>
+        <p class="dim small">On a Wi-Fi network that is not in the list, the chosen connection starts. When you join a trusted network again it is disconnected, but only if the rules started it. Needs a saved login if the connection asks for one.</p>
+        <h3>Language</h3>
+        <label class="row">Language
+          <select id="s-lang"><option value="auto">Auto</option><option value="en">English</option><option value="cs">Čeština</option></select>
+        </label>
         <h3>Updates</h3>
         <label class="row">Check for updates on launch <input type="checkbox" id="s-updates" /></label>
       </div>
@@ -60,9 +75,19 @@
         <label class="row">Executable <input type="text" id="s-bin" spellcheck="false" /></label>
         <label class="row">Extra arguments <input type="text" id="s-extra" spellcheck="false" /></label>
         <div class="row"><span>Installed version</span><span class="dim" id="s-version">…</span></div>
+        <label class="row" id="row-dns">Use the DNS servers pushed by the VPN (Linux) <input type="checkbox" id="s-dns" /></label>
         <p class="dim small">Applied the next time a connection starts. The WireGuard tools are looked up automatically.</p>
+        <h3>Kill switch</h3>
+        <div class="row"><span class="dim small">Turn it on per connection (Options…). Linux, OpenVPN only. If Fluidity ever stops with the kill switch on and your internet stays blocked, remove the rules here.</span>
+          <button id="btn-ks-remove">Remove kill-switch rules</button></div>
         <h3>Updates</h3>
         <label class="row">Update repository (owner/repo) <input type="text" id="s-repo" spellcheck="false" placeholder="built-in" /></label>
+        <h3>Backup</h3>
+        <div class="row"><span class="dim small">All connections, their files and options in one password-protected file. Saved logins stay in the keychain.</span>
+          <span><button id="btn-backup">Back up…</button> <button id="btn-restore">Restore…</button></span></div>
+        <h3>Support</h3>
+        <div class="row"><span class="dim small">Versions, system check and the log of the selected connection, with keys, host names and addresses removed.</span>
+          <button id="btn-diag">Copy diagnostics</button></div>
         <h3>Files</h3>
         <div class="row"><span>Settings folder</span><span class="dim mono" id="s-dir"></span></div>
       </div>
@@ -82,6 +107,7 @@
   <div id="overlay" class="overlay hidden"><div class="dialog" id="dialog"></div></div>
   <div id="toast" class="toast hidden"></div>
 
+  <script src="i18n.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

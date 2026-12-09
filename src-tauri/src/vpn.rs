@@ -3,20 +3,20 @@
 //! OpenVPN: launched elevated with `--log <file>` and `--management`. A monitor thread
 //! tails the log and talks to the management port (state updates, clean SIGTERM).
 //! WireGuard: `wg-quick up/down` (Linux/macOS) or `wireguard.exe` tunnel services (Windows).
-use crate::store::{self, Settings};
+use crate::{hints, killswitch, opts::{self, ProfileOpts}, routes, secrets, store::{self, Settings}};
 use serde_json::json;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs::{self, File},
     io::{BufRead, BufReader, Read, Seek, SeekFrom, Write},
     net::{SocketAddr, TcpListener, TcpStream},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    sync::{Arc, Mutex},
+    sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex},
     thread,
     time::{Duration, Instant},
 };
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager as _};
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
@@ -24,6 +24,8 @@ use std::os::windows::process::CommandExt;
 pub struct Conn {
     stream: Arc<Mutex<Option<TcpStream>>>,
     child: Arc<Mutex<Option<Child>>>,
+    /// set when the person asked to disconnect (so a dropped link is told apart from a stop)
+    stop: Arc<AtomicBool>,
     /// Some((config copy, interface name)) for WireGuard
     wg: Option<(PathBuf, String)>,
 }
@@ -33,16 +35,159 @@ pub struct Manager {
     pub conns: Mutex<HashMap<String, Conn>>,
     pub states: Mutex<HashMap<String, String>>,
     pub logs: Mutex<HashMap<String, Vec<String>>>,
+    pub opts: Mutex<HashMap<String, ProfileOpts>>,
+    pub stats: Mutex<HashMap<String, Stats>>,
+    /// connections waiting to reconnect that the person cancelled meanwhile
+    pub cancel_reconnect: Mutex<HashSet<String>>,
+    /// connections started by the Wi-Fi rules (only those are disconnected by them)
+    pub auto_started: Mutex<HashSet<String>>,
+    /// disconnects the person asked for (no "connection lost" notification)
+    pub quiet: Mutex<HashSet<String>>,
+    pub last_hint: Mutex<HashMap<String, String>>,
+    /// private-key passphrases for the next/current connection (memory only, never written to disk)
+    pub keypass: Mutex<HashMap<String, String>>,
+    pub ks_active: AtomicBool,
+}
+
+#[derive(serde::Serialize, Clone, Default, Debug)]
+pub struct Stats {
+    pub bytes_in: u64,
+    pub bytes_out: u64,
+    pub tunnel_ip: String,
+    pub server_ip: String,
+    /// unix seconds when the connection came up
+    pub since: u64,
 }
 
 // ---------- events ----------
 
 fn set_state(app: &AppHandle, mgr: &Manager, name: &str, state: &str) {
-    mgr.states.lock().unwrap().insert(name.into(), state.into());
+    let prev = mgr.states.lock().unwrap().insert(name.into(), state.into());
     let _ = app.emit("vpn-state", json!({ "name": name, "state": state }));
+    crate::tray::refresh(app);
+    notify_change(app, mgr, name, prev.as_deref(), state);
+}
+
+/// A desktop notification, unless they are off or the window is in front anyway.
+pub fn notify(app: &AppHandle, title: &str, body: &str) {
+    use tauri_plugin_notification::NotificationExt;
+    let Some(state) = app.try_state::<crate::AppState>() else { return };
+    if !state.settings.lock().unwrap().notifications {
+        return;
+    }
+    if app.get_webview_window("main").is_some_and(|w| w.is_focused().unwrap_or(false)) {
+        return;
+    }
+    let _ = app.notification().builder().title(title).body(body).show();
+}
+
+fn notify_change(app: &AppHandle, mgr: &Manager, name: &str, prev: Option<&str>, new: &str) {
+    if prev == Some(new) {
+        return;
+    }
+    let asked = new == "Disconnected" && mgr.quiet.lock().unwrap().remove(name);
+    match new {
+        "Connected" => notify(app, "Connected", &format!("{name} is connected")),
+        "Reconnecting" => notify(app, "Connection lost", &format!("{name} dropped. Trying to reconnect…")),
+        "Disconnected" if matches!(prev, Some("Connected" | "Reconnecting")) && !asked => {
+            notify(app, "Disconnected", &format!("{name} is no longer connected"))
+        }
+        _ => {}
+    }
+}
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// Runs the connection's script for `phase` (pre_connect, post_connect, …), logging its output.
+fn hook(app: &AppHandle, mgr: &Manager, name: &str, phase: &str) -> Result<(), String> {
+    let script = {
+        let all = mgr.opts.lock().unwrap();
+        let Some(o) = all.get(name) else { return Ok(()) };
+        match phase {
+            "pre_connect" => o.pre_connect.clone(),
+            "post_connect" => o.post_connect.clone(),
+            "pre_disconnect" => o.pre_disconnect.clone(),
+            "post_disconnect" => o.post_disconnect.clone(),
+            _ => String::new(),
+        }
+    };
+    if script.trim().is_empty() {
+        return Ok(());
+    }
+    push_log(app, mgr, name, &format!("[{phase}] running your script"));
+    let st = mgr.stats.lock().unwrap().get(name).cloned().unwrap_or_default();
+    let env = [
+        ("FLUIDITY_NAME", name.to_string()),
+        ("FLUIDITY_EVENT", phase.to_string()),
+        ("FLUIDITY_TUNNEL_IP", st.tunnel_ip),
+        ("FLUIDITY_SERVER_IP", st.server_ip),
+    ];
+    opts::run_script(&script, &env, |l| push_log(app, mgr, name, &format!("[{phase}] {l}")))
+}
+
+/// Puts a keychain-stored key passphrase into memory for the connection that is about to start.
+pub fn load_saved_key(mgr: &Manager, name: &str) {
+    mgr.keypass.lock().unwrap().remove(name);
+    if mgr.opts.lock().unwrap().get(name).is_some_and(|o| o.saved_key) {
+        if let Some((_, p)) = secrets::load(&format!("{name}#key")) {
+            mgr.keypass.lock().unwrap().insert(name.into(), p);
+        }
+    }
+}
+
+fn routes_for(mgr: &Manager, name: &str) -> Result<Vec<routes::Cidr>, String> {
+    let text = mgr.opts.lock().unwrap().get(name).map(|o| o.split_routes.clone()).unwrap_or_default();
+    routes::parse_routes(&text).map_err(|e| format!("Only-these-networks list: {e}"))
+}
+
+fn kill_switch_wanted(mgr: &Manager, name: &str) -> bool {
+    mgr.opts.lock().unwrap().get(name).is_some_and(|o| o.kill_switch && o.split_routes.trim().is_empty())
+}
+
+fn set_ks_active(app: &AppHandle, mgr: &Manager, active: bool) {
+    mgr.ks_active.store(active, Ordering::SeqCst);
+    let _ = app.emit("killswitch", json!({ "active": active }));
+}
+
+/// Removes the kill-switch firewall rules (also behind Advanced → "Remove kill-switch rules").
+pub fn remove_killswitch(app: &AppHandle, mgr: &Manager) -> Result<(), String> {
+    killswitch::remove()?;
+    set_ks_active(app, mgr, false);
+    Ok(())
 }
 
 fn push_log(app: &AppHandle, mgr: &Manager, name: &str, line: &str) {
+    store_log(app, mgr, name, line);
+    if line.contains("AUTH_FAILED") {
+        // a saved login that the server rejects is forgotten, so it is not tried again and again
+        if let Some(state) = app.try_state::<crate::AppState>() {
+            let had = state.mgr.opts.lock().unwrap().get(name).is_some_and(|o| o.saved_login);
+            if had {
+                secrets::forget(name);
+                if let Some(o) = state.mgr.opts.lock().unwrap().get_mut(name) {
+                    o.saved_login = false;
+                }
+                let _ = state.save_opts();
+            }
+        }
+        let _ = app.emit("auth-failed", json!({ "name": name }));
+    }
+    if let Some(hint) = hints::explain(line) {
+        let fresh = mgr.last_hint.lock().unwrap().insert(name.into(), hint.into()).as_deref() != Some(hint);
+        if fresh {
+            store_log(app, mgr, name, &format!("[hint] {hint}"));
+            let _ = app.emit("vpn-hint", json!({ "name": name, "hint": hint }));
+            notify(app, "Connection problem", hint);
+        }
+    }
+}
+
+fn store_log(app: &AppHandle, mgr: &Manager, name: &str, line: &str) {
     {
         let mut logs = mgr.logs.lock().unwrap();
         let v = logs.entry(name.into()).or_default();
@@ -105,7 +250,7 @@ fn sh_quote(s: &str) -> String {
 
 /// Build a command that runs `bin args…` with administrator rights.
 /// `wait`: block until the program finishes (false = launch and detach where the OS allows).
-fn elevated(bin: &str, args: &[String], wait: bool) -> Command {
+pub(crate) fn elevated(bin: &str, args: &[String], wait: bool) -> Command {
     #[cfg(target_os = "macos")]
     {
         let mut cmd = format!(
@@ -187,10 +332,14 @@ pub fn connect(
         return Err(format!("{} is not installed. {}", missing.label, missing.hint));
     }
     mgr.logs.lock().unwrap().insert(name.into(), Vec::new());
+    mgr.last_hint.lock().unwrap().remove(name);
+    if let Err(e) = hook(app, mgr, name, "pre_connect") {
+        return Err(format!("Before-connect script failed: {e}"));
+    }
     if wg {
         connect_wg(app, mgr, dir, name, path)
     } else {
-        connect_ovpn(app, mgr, dir, name, path, creds, settings)
+        connect_ovpn(app, mgr, dir, name, path, creds, settings, 0)
     }
 }
 
@@ -200,12 +349,31 @@ pub fn disconnect(app: &AppHandle, mgr: &Arc<Manager>, name: &str, blocking: boo
         Wg(PathBuf, String),
     }
     let act = match mgr.conns.lock().unwrap().get(name) {
-        Some(c) => match &c.wg {
-            Some((cfg, iface)) => Act::Wg(cfg.clone(), iface.clone()),
-            None => Act::Ovpn(c.stream.clone(), c.child.clone()),
-        },
-        None => return,
+        Some(c) => {
+            c.stop.store(true, Ordering::SeqCst);
+            mgr.quiet.lock().unwrap().insert(name.into());
+            mgr.auto_started.lock().unwrap().remove(name);
+            match &c.wg {
+                Some((cfg, iface)) => Act::Wg(cfg.clone(), iface.clone()),
+                None => Act::Ovpn(c.stream.clone(), c.child.clone()),
+            }
+        }
+        None => {
+            // waiting to reconnect: cancel that
+            if mgr.states.lock().unwrap().get(name).is_some_and(|s| s == "Reconnecting") {
+                mgr.cancel_reconnect.lock().unwrap().insert(name.into());
+                mgr.quiet.lock().unwrap().insert(name.into());
+                set_state(app, mgr, name, "Disconnected");
+                if mgr.ks_active.load(Ordering::SeqCst) {
+                    let _ = remove_killswitch(app, mgr);
+                }
+            }
+            return;
+        }
     };
+    if let Err(e) = hook(app, mgr, name, "pre_disconnect") {
+        push_log(app, mgr, name, &format!("[pre_disconnect] {e}"));
+    }
     match act {
         Act::Ovpn(stream, child) => {
             let sent = stream
@@ -234,6 +402,7 @@ pub fn disconnect_all(app: &AppHandle, mgr: &Arc<Manager>) {
 
 // ---------- OpenVPN ----------
 
+#[allow(clippy::too_many_arguments)]
 fn connect_ovpn(
     app: &AppHandle,
     mgr: &Arc<Manager>,
@@ -242,6 +411,7 @@ fn connect_ovpn(
     path: &str,
     creds: Option<(String, String)>,
     settings: &Settings,
+    attempt: u32,
 ) -> Result<(), String> {
     let port = TcpListener::bind("127.0.0.1:0")
         .and_then(|l| l.local_addr())
@@ -258,7 +428,8 @@ fn connect_ovpn(
     let cfg = strip_unc(&cfg);
     let cfg_dir = Path::new(&cfg).parent().map(|p| p.to_string_lossy().to_string());
 
-    let mut args: Vec<String> = vec!["--config".into(), cfg.clone()];
+    // --verb 3 comes first so a `verb` line in the config still wins; without one the log would stay silent
+    let mut args: Vec<String> = vec!["--verb".into(), "3".into(), "--config".into(), cfg.clone()];
     if let Some(d) = cfg_dir {
         args.extend(["--cd".into(), d]);
     }
@@ -270,6 +441,28 @@ fn connect_ovpn(
         logfile.to_string_lossy().to_string(),
     ]);
 
+    // DNS from the VPN on Linux: use the systemd-resolved helper when it is installed and the
+    // config does not bring its own `up` script.
+    #[cfg(target_os = "linux")]
+    {
+        let helper = "/etc/openvpn/update-systemd-resolved";
+        let own_up = fs::read_to_string(path).unwrap_or_default().lines().any(|l| {
+            let w: Vec<&str> = l.split_whitespace().collect();
+            w.first().is_some_and(|d| matches!(*d, "up" | "down" | "script-security"))
+        });
+        if settings.dns_helper && !own_up && Path::new(helper).exists() {
+            args.extend(
+                ["--script-security", "2", "--up", helper, "--down", helper, "--down-pre"]
+                    .map(String::from),
+            );
+        }
+    }
+
+    if mgr.keypass.lock().unwrap().contains_key(name) {
+        // the passphrase is answered over the local management connection: not on a command line, not in a file
+        args.push("--management-query-passwords".into());
+    }
+    let creds_for_retry = creds.clone();
     let mut credfile = None;
     if let Some((u, p)) = creds {
         let f = dir.join(format!("creds-{iface}.tmp"));
@@ -278,6 +471,15 @@ fn connect_ovpn(
         credfile = Some(f);
     }
     args.extend(store::split_args(&settings.extra_args));
+
+    // "only send these networks through the VPN": ignore the server's redirect-gateway, add just those routes
+    let split = routes_for(mgr, name)?;
+    if !split.is_empty() {
+        args.extend(["--pull-filter", "ignore", "redirect-gateway"].map(String::from));
+        for r in &split {
+            args.extend(r.ovpn_args());
+        }
+    }
 
     set_state(app, mgr, name, "Connecting");
     let mut cmd = elevated(&openvpn_bin(settings), &args, false);
@@ -295,13 +497,21 @@ fn connect_ovpn(
 
     let stream = Arc::new(Mutex::new(None));
     let child = Arc::new(Mutex::new(Some(child)));
+    let stop = Arc::new(AtomicBool::new(false));
     mgr.conns.lock().unwrap().insert(
         name.into(),
-        Conn { stream: stream.clone(), child: child.clone(), wg: None },
+        Conn { stream: stream.clone(), child: child.clone(), stop: stop.clone(), wg: None },
     );
 
+    let retry = Retry {
+        dir: dir.to_path_buf(),
+        path: path.to_string(),
+        creds: creds_for_retry,
+        settings: settings.clone(),
+        attempt,
+    };
     let (app, mgr, name) = (app.clone(), mgr.clone(), name.to_string());
-    thread::spawn(move || monitor(app, mgr, name, port, logfile, child, stream, credfile));
+    thread::spawn(move || monitor(app, mgr, name, port, logfile, child, stream, stop, credfile, retry));
     Ok(())
 }
 
@@ -364,6 +574,27 @@ fn mgmt_state(line: &str) -> Option<&'static str> {
     }
 }
 
+/// Everything needed to start the same OpenVPN connection again after an unexpected drop.
+struct Retry {
+    dir: PathBuf,
+    path: String,
+    creds: Option<(String, String)>,
+    settings: Settings,
+    attempt: u32,
+}
+
+fn mgmt_connected_ips(line: &str) -> Option<(String, String)> {
+    let l = line.trim();
+    let body = l.strip_prefix(">STATE:").unwrap_or(l);
+    let f: Vec<&str> = body.split(',').collect();
+    (f.get(1) == Some(&"CONNECTED")).then(|| (f.get(3).unwrap_or(&"").to_string(), f.get(4).unwrap_or(&"").to_string()))
+}
+
+fn mgmt_bytecount(line: &str) -> Option<(u64, u64)> {
+    let (a, b) = line.trim().strip_prefix(">BYTECOUNT:")?.split_once(',')?;
+    Some((a.trim().parse().ok()?, b.trim().parse().ok()?))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn monitor(
     app: AppHandle,
@@ -373,7 +604,9 @@ fn monitor(
     logfile: PathBuf,
     launcher: Arc<Mutex<Option<Child>>>,
     stream_slot: Arc<Mutex<Option<TcpStream>>>,
+    stop: Arc<AtomicBool>,
     credfile: Option<PathBuf>,
+    retry: Retry,
 ) {
     let addr: SocketAddr = ([127, 0, 0, 1], port).into();
     let (mut offset, mut pending) = (0u64, String::new());
@@ -382,6 +615,7 @@ fn monitor(
     let started = Instant::now();
     let mut mgmt_seen = false;
     let mut wiped = false;
+    let mut was_connected = false;
 
     loop {
         tail_log(&logfile, &mut offset, &mut pending, |l| push_log(&app, &mgr, &name, l));
@@ -394,8 +628,64 @@ fn monitor(
                     mbuf.push_str(&String::from_utf8_lossy(&tmp[..n]));
                     while let Some(i) = mbuf.find('\n') {
                         let line: String = mbuf.drain(..=i).collect();
+                        if line.starts_with(">PASSWORD:Need 'Private Key'") {
+                            let pass = mgr.keypass.lock().unwrap().get(&name).cloned();
+                            match pass {
+                                Some(p) => {
+                                    let q = p.replace('\\', "\\\\").replace('"', "\\\"");
+                                    if let Some(w) = stream_slot.lock().unwrap().as_mut() {
+                                        let _ = w.write_all(format!("password \"Private Key\" \"{q}\"\n").as_bytes());
+                                    }
+                                }
+                                None => push_log(&app, &mgr, &name, "The private key needs a passphrase."),
+                            }
+                        } else if line.starts_with(">PASSWORD:Verification Failed: 'Private Key'") {
+                            push_log(&app, &mgr, &name, "Private key passphrase rejected (bad decrypt)");
+                            mgr.keypass.lock().unwrap().remove(&name);
+                            let _ = app.emit("key-failed", json!({ "name": name }));
+                        }
+                        if let Some((bin, bout)) = mgmt_bytecount(&line) {
+                            let snapshot = {
+                                let mut all = mgr.stats.lock().unwrap();
+                                let st = all.entry(name.clone()).or_default();
+                                st.bytes_in = bin;
+                                st.bytes_out = bout;
+                                st.clone()
+                            };
+                            let _ = app.emit("vpn-stats", json!({ "name": name, "stats": snapshot }));
+                        }
                         if let Some(st) = mgmt_state(&line) {
+                            if st == "Connected" {
+                                if let Some((tunnel, server)) = mgmt_connected_ips(&line) {
+                                    let mut all = mgr.stats.lock().unwrap();
+                                    let e = all.entry(name.clone()).or_default();
+                                    if !was_connected {
+                                        e.since = now_secs();
+                                    }
+                                    e.tunnel_ip = tunnel;
+                                    e.server_ip = server;
+                                }
+                            }
                             set_state(&app, &mgr, &name, st);
+                            if st == "Connected" && !was_connected {
+                                was_connected = true;
+                                let (server, tunnel) = mgr.stats.lock().unwrap().get(&name).map(|s| (s.server_ip.clone(), s.tunnel_ip.clone())).unwrap_or_default();
+                                let (a, m, n) = (app.clone(), mgr.clone(), name.clone());
+                                thread::spawn(move || {
+                                    if let Err(e) = hook(&a, &m, &n, "post_connect") {
+                                        push_log(&a, &m, &n, &format!("[post_connect] {e}"));
+                                    }
+                                    if kill_switch_wanted(&m, &n) {
+                                        match killswitch::apply(&server, &tunnel) {
+                                            Ok(()) => {
+                                                set_ks_active(&a, &m, true);
+                                                push_log(&a, &m, &n, "[kill switch] on: traffic outside the VPN is blocked");
+                                            }
+                                            Err(e) => push_log(&a, &m, &n, &format!("[kill switch] not enabled: {e}")),
+                                        }
+                                    }
+                                });
+                            }
                             if st == "Connected" && !wiped {
                                 wiped = true;
                                 if let Some(f) = &credfile {
@@ -411,7 +701,7 @@ fn monitor(
         } else if let Ok(s) = TcpStream::connect_timeout(&addr, Duration::from_millis(200)) {
             let _ = s.set_read_timeout(Some(Duration::from_millis(300)));
             if let Ok(mut w) = s.try_clone() {
-                let _ = w.write_all(b"state on\nstate\n");
+                let _ = w.write_all(b"state on\nstate\nbytecount 2\n");
                 *stream_slot.lock().unwrap() = Some(w);
             }
             sock = Some(s);
@@ -441,7 +731,43 @@ fn monitor(
     }
     *stream_slot.lock().unwrap() = None;
     mgr.conns.lock().unwrap().remove(&name);
+    mgr.stats.lock().unwrap().remove(&name);
+    let stopped = stop.load(Ordering::SeqCst);
+
+    // The link dropped by itself after having been up: try again, a few times.
+    if !stopped && was_connected && retry.settings.auto_reconnect && retry.attempt < 5 {
+        push_log(&app, &mgr, &name, &format!("[reconnect] connection lost, trying again ({} of 5)", retry.attempt + 1));
+        set_state(&app, &mgr, &name, "Reconnecting");
+        let (app2, mgr2, name2) = (app.clone(), mgr.clone(), name.clone());
+        thread::spawn(move || {
+            thread::sleep(Duration::from_secs(3));
+            if mgr2.cancel_reconnect.lock().unwrap().remove(&name2) || mgr2.conns.lock().unwrap().contains_key(&name2) {
+                return;
+            }
+            if let Err(e) = connect_ovpn(&app2, &mgr2, &retry.dir, &name2, &retry.path, retry.creds, &retry.settings, retry.attempt + 1) {
+                push_log(&app2, &mgr2, &name2, &format!("[reconnect] failed: {e}"));
+                set_state(&app2, &mgr2, &name2, "Disconnected");
+            }
+        });
+        return;
+    }
+
+    if mgr.ks_active.load(Ordering::SeqCst) {
+        if stopped {
+            match remove_killswitch(&app, &mgr) {
+                Ok(()) => push_log(&app, &mgr, &name, "[kill switch] off"),
+                Err(e) => push_log(&app, &mgr, &name, &format!("[kill switch] could not remove the rules: {e}")),
+            }
+        } else {
+            push_log(&app, &mgr, &name, "[kill switch] still ON: the VPN stopped, so traffic stays blocked. Use Advanced → Remove kill-switch rules to restore the connection.");
+        }
+    }
     set_state(&app, &mgr, &name, "Disconnected");
+    if was_connected {
+        if let Err(e) = hook(&app, &mgr, &name, "post_disconnect") {
+            push_log(&app, &mgr, &name, &format!("[post_disconnect] {e}"));
+        }
+    }
 }
 
 // ---------- WireGuard ----------
@@ -487,13 +813,18 @@ fn connect_wg(
     let wgdir = dir.join("wg");
     fs::create_dir_all(&wgdir).map_err(|e| e.to_string())?;
     let cfg = wgdir.join(format!("{iface}.conf"));
-    let text = fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let mut text = fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let split = routes_for(mgr, name)?;
+    if !split.is_empty() {
+        text = routes::apply_allowed_ips(&text, &split);
+    }
     write_private(&cfg, &text).map_err(|e| e.to_string())?;
     mgr.conns.lock().unwrap().insert(
         name.into(),
         Conn {
             stream: Arc::new(Mutex::new(None)),
             child: Arc::new(Mutex::new(None)),
+            stop: Arc::new(AtomicBool::new(false)),
             wg: Some((cfg.clone(), iface.clone())),
         },
     );
@@ -532,16 +863,31 @@ fn wg_run(
             }
         };
         match (verb, ok) {
-            ("up", true) => set_state(&app, &mgr, &name, "Connected"),
+            ("up", true) => {
+                mgr.stats.lock().unwrap().insert(name.clone(), Stats { since: now_secs(), ..Default::default() });
+                set_state(&app, &mgr, &name, "Connected");
+                if let Err(e) = hook(&app, &mgr, &name, "post_connect") {
+                    push_log(&app, &mgr, &name, &format!("[post_connect] {e}"));
+                }
+            }
             ("up", false) => {
                 mgr.conns.lock().unwrap().remove(&name);
                 set_state(&app, &mgr, &name, "Disconnected");
             }
             (_, true) => {
                 mgr.conns.lock().unwrap().remove(&name);
+                mgr.stats.lock().unwrap().remove(&name);
                 set_state(&app, &mgr, &name, "Disconnected");
+                if let Err(e) = hook(&app, &mgr, &name, "post_disconnect") {
+                    push_log(&app, &mgr, &name, &format!("[post_disconnect] {e}"));
+                }
             }
-            (_, false) => set_state(&app, &mgr, &name, "Connected"),
+            (_, false) => {
+                if let Some(c) = mgr.conns.lock().unwrap().get(&name) {
+                    c.stop.store(false, Ordering::SeqCst);
+                }
+                set_state(&app, &mgr, &name, "Connected");
+            }
         }
     };
     if blocking {
@@ -572,6 +918,8 @@ pub struct Requirement {
     pub detail: String,
     pub hint: String,
     pub needed_for: &'static str,
+    /// nice to have: does not make the "missing" banner appear
+    pub optional: bool,
 }
 
 fn install_hint(linux: &str, mac: &str, windows: &str) -> String {
@@ -595,6 +943,7 @@ pub fn check(settings: &Settings) -> Vec<Requirement> {
             "Install the OpenVPN Community edition: https://openvpn.net/community-downloads/",
         ),
         needed_for: ".ovpn connections",
+        optional: false,
     });
 
     let wg = wg_tool();
@@ -610,6 +959,7 @@ pub fn check(settings: &Settings) -> Vec<Requirement> {
             "Install WireGuard for Windows: https://www.wireguard.com/install/",
         ),
         needed_for: "WireGuard .conf connections",
+        optional: false,
     });
 
     let (elev_name, elev_ok) = if cfg!(target_os = "macos") {
@@ -630,7 +980,21 @@ pub fn check(settings: &Settings) -> Vec<Requirement> {
             "PowerShell ships with Windows: check that it is on your PATH",
         ),
         needed_for: "starting any connection",
+        optional: false,
     });
+    #[cfg(target_os = "linux")]
+    {
+        let ok = Path::new("/etc/openvpn/update-systemd-resolved").exists();
+        out.push(Requirement {
+            id: "dns",
+            label: "DNS helper (openvpn-systemd-resolved)".into(),
+            ok,
+            detail: if ok { "installed".into() } else { "not installed".into() },
+            hint: "Install it so the VPN's DNS servers are used: sudo apt install openvpn-systemd-resolved".into(),
+            needed_for: "DNS servers pushed by the VPN (OpenVPN)",
+            optional: true,
+        });
+    }
     out
 }
 
@@ -644,11 +1008,10 @@ mod tests {
         assert!(which("definitely-not-installed-xyz").is_none());
         assert!(tool_exists("/bin/sh") || tool_exists("/usr/bin/sh"));
         assert!(!tool_exists("/nonexistent/openvpn"));
-        let mut s = Settings::default();
-        s.openvpn_bin = "/nonexistent/openvpn".into();
+        let s = Settings { openvpn_bin: "/nonexistent/openvpn".into(), ..Default::default() };
         let r = check(&s);
         let ids: Vec<_> = r.iter().map(|x| x.id).collect();
-        assert_eq!(ids, ["openvpn", "wireguard", "elevation"]);
+        assert_eq!(&ids[..3], ["openvpn", "wireguard", "elevation"]);
         assert!(!r[0].ok && r[0].hint.contains("openvpn"));
     }
 }

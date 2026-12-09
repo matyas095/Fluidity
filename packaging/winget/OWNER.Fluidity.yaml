@@ -1,0 +1,17 @@
+# winget singleton manifest (replace OWNER, VERSION, the URL and the hash)
+PackageIdentifier: OWNER.Fluidity
+PackageVersion: VERSION
+PackageName: Fluidity
+Publisher: OWNER
+License: Proprietary
+ShortDescription: OpenVPN and WireGuard client
+Installers:
+  - Architecture: x64
+    InstallerType: nullsoft
+    Scope: machine
+    InstallerUrl: https://github.com/OWNER/Fluidity/releases/download/vVERSION/Fluidity_VERSION_1-Windows_x64-setup.exe
+    InstallerSha256: 0000000000000000000000000000000000000000000000000000000000000000
+    InstallerSwitches:
+      Silent: /S
+ManifestType: singleton
+ManifestVersion: 1.6.0

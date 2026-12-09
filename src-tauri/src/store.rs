@@ -18,6 +18,14 @@ pub struct Settings {
     pub check_updates: bool,
     pub update_repo: String,
     pub skipped_version: String,
+    pub close_to_tray: bool,
+    pub auto_reconnect: bool,
+    pub dns_helper: bool,
+    pub language: String,
+    pub notifications: bool,
+    pub trusted_networks: String,
+    pub wifi_connection: String,
+    pub wifi_rules: bool,
 }
 
 impl Default for Settings {
@@ -32,6 +40,14 @@ impl Default for Settings {
             check_updates: true,
             update_repo: String::new(),
             skipped_version: String::new(),
+            close_to_tray: true,
+            auto_reconnect: true,
+            dns_helper: true,
+            language: "auto".into(),
+            notifications: true,
+            trusted_networks: String::new(),
+            wifi_connection: String::new(),
+            wifi_rules: false,
         }
     }
 }
@@ -55,14 +71,13 @@ pub fn save_json<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
 }
 
 /// A WireGuard config has an [Interface] section with a PrivateKey.
+pub fn looks_like_wireguard(text: &str) -> bool {
+    let low = text.to_lowercase().replace(' ', "");
+    low.contains("[interface]") && low.contains("privatekey")
+}
+
 pub fn is_wireguard(path: &str) -> bool {
-    match fs::read_to_string(path) {
-        Ok(t) => {
-            let low = t.to_lowercase().replace(' ', "");
-            low.contains("[interface]") && low.contains("privatekey")
-        }
-        Err(_) => false,
-    }
+    fs::read_to_string(path).map(|t| looks_like_wireguard(&t)).unwrap_or(false)
 }
 
 /// True when the OpenVPN config has a bare `auth-user-pass` directive.
@@ -78,6 +93,33 @@ pub fn needs_auth(path: &str) -> bool {
             let parts: Vec<&str> = l.split_whitespace().collect();
             parts.len() == 1 && parts[0] == "auth-user-pass"
         })
+}
+
+/// True when the private key is password-protected and the config has no `askpass`: OpenVPN would then
+/// wait for a passphrase on a console that does not exist and hang silently.
+pub fn needs_key_pass(path: &str) -> bool {
+    if is_wireguard(path) {
+        return false;
+    }
+    let text = fs::read_to_string(path).unwrap_or_default();
+    let mut key_file = None;
+    for l in text.lines() {
+        let l = l.split('#').next().unwrap_or("").split(';').next().unwrap_or("");
+        let parts: Vec<&str> = l.split_whitespace().collect();
+        match parts.first() {
+            Some(&"askpass") => return false,
+            Some(&"key") if parts.len() >= 2 => key_file = Some(parts[1].trim_matches('"').to_string()),
+            _ => {}
+        }
+    }
+    let encrypted = |t: &str| t.contains("ENCRYPTED PRIVATE KEY") || t.contains("Proc-Type: 4,ENCRYPTED");
+    if encrypted(&text) {
+        return true;
+    }
+    key_file.is_some_and(|f| {
+        let p = Path::new(path).parent().unwrap_or(Path::new(".")).join(f);
+        fs::read_to_string(p).is_ok_and(|t| encrypted(&t))
+    })
 }
 
 /// A valid, short interface/file name (WireGuard limits it to 15 chars).
@@ -272,6 +314,19 @@ mod tests {
         assert!(w.is_empty());
         assert!(is_wireguard(&cfg.to_string_lossy()));
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn detects_a_password_protected_key() {
+        let d = std::env::temp_dir().join(format!("fluidity-key-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let w = |n: &str, t: &str| { let p = d.join(n); std::fs::write(&p, t).unwrap(); p.to_string_lossy().to_string() };
+        assert!(needs_key_pass(&w("a.ovpn", "client\n<key>\n-----BEGIN ENCRYPTED PRIVATE KEY-----\nx\n</key>\n")));
+        assert!(!needs_key_pass(&w("b.ovpn", "client\n<key>\n-----BEGIN PRIVATE KEY-----\nx\n</key>\n")));
+        assert!(!needs_key_pass(&w("c.ovpn", "client\naskpass pw.txt\n<key>\n-----BEGIN ENCRYPTED PRIVATE KEY-----\n</key>\n")));
+        w("k.pem", "-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\n");
+        assert!(needs_key_pass(&w("d.ovpn", "client\nkey k.pem\n")));
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

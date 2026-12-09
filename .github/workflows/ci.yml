@@ -1,0 +1,111 @@
+# Runs on every push and pull request: tests on Linux, Windows and macOS, and builds the Windows
+# installer (which compiles the NSIS script that offers to install OpenVPN and WireGuard).
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libssl-dev libxdo-dev libdbus-1-dev
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - run: npm ci
+
+      # the Windows build config lists the bundled installers as resources: they must exist
+      - name: Fetch the OpenVPN and WireGuard installers
+        if: runner.os == 'Windows'
+        run: node scripts/fetch-vpn-installers.mjs
+
+      - name: JavaScript syntax
+        shell: bash
+        run: |
+          node --check ui/app.js
+          node --check ui/i18n.js
+
+      - name: UI tests
+        run: npm run test:ui
+
+      - name: Clippy
+        working-directory: src-tauri
+        run: cargo clippy --all-targets
+
+      - name: Rust tests
+        working-directory: src-tauri
+        run: cargo test
+
+  scripts:
+    name: Scripts
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Bash syntax (Git Bash)
+        shell: bash
+        run: bash -n scripts/release.sh
+      - name: PowerShell syntax
+        shell: pwsh
+        run: |
+          $bad = $false
+          foreach ($f in Get-ChildItem scripts -Filter *.ps1) {
+            $errors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$null, [ref]$errors)
+            if ($errors) { $errors | ForEach-Object { Write-Host "$($f.Name): $_" }; $bad = $true }
+          }
+          if ($bad) { exit 1 }
+
+  windows-installer:
+    name: Build the Windows installer
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+      - run: npm ci
+      - run: node scripts/fetch-vpn-installers.mjs
+      - name: Build the NSIS setup (debug build, not published)
+        run: npm run tauri build -- --debug --bundles nsis
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-setup-debug
+          path: src-tauri/target/debug/bundle/nsis/*.exe
+          retention-days: 7

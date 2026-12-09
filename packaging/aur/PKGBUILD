@@ -1,0 +1,15 @@
+# Maintainer: OWNER
+pkgname=fluidity-bin
+pkgver=VERSION
+pkgrel=1
+pkgdesc="OpenVPN and WireGuard client"
+arch=('x86_64')
+url="https://github.com/OWNER/Fluidity"
+license=('custom')
+depends=('openvpn' 'wireguard-tools' 'polkit' 'webkit2gtk-4.1' 'libayatana-appindicator' 'libdbus')
+source=("Fluidity-$pkgver.deb::https://github.com/OWNER/Fluidity/releases/download/v$pkgver/Fluidity_${pkgver}_2-Linux_x64.deb")
+sha256sums=('SKIP') # replace with the real sum from SHA256SUMS
+
+package() {
+  bsdtar -xf data.tar.gz -C "$pkgdir"
+}
