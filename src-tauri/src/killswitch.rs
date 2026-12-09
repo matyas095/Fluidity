@@ -212,6 +212,14 @@ mod tests {
     #[test]
     fn nft_accepts_the_syntax_when_available() {
         use std::{io::Write, process::{Command, Stdio}};
+        // CI: write the ruleset out so a separate `sudo nft -c -f` step can check it for real
+        if let Ok(path) = std::env::var("FLUIDITY_NFT_DUMP") {
+            std::fs::write(path, ruleset("203.0.113.7").unwrap()).unwrap();
+        }
+        let root = Command::new("id").arg("-u").output().is_ok_and(|o| String::from_utf8_lossy(&o.stdout).trim() == "0");
+        if !root {
+            return; // nft cannot check anything without root
+        }
         let Ok(mut child) = Command::new("nft")
             .args(["-c", "-f", "-"])
             .stdin(Stdio::piped())

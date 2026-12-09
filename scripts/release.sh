@@ -237,8 +237,12 @@ if [[ $BUMP == 1 ]]; then
         if command -v cargo >/dev/null; then (cd src-tauri && cargo update -p fluidity --offline >/dev/null 2>&1 || true); fi
     fi
     run git add package.json src-tauri/tauri.conf.json src-tauri/Cargo.toml src-tauri/Cargo.lock
-    run git commit -m "Release $TAG"
-    run git push "$REMOTE" "$BRANCH"
+    if [[ $DRY == 0 ]] && git diff --cached --quiet; then
+        echo "The files already say $VERSION: nothing to commit, tagging the current commit."
+    else
+        run git commit -m "Release $TAG"
+        run git push "$REMOTE" "$BRANCH"
+    fi
 elif ! git diff --quiet || ! git diff --cached --quiet; then
     echo "note: you have uncommitted changes — they are NOT part of the release (the tag points at the last commit)"
 fi

@@ -286,7 +286,7 @@ pub(crate) fn elevated(bin: &str, args: &[String], wait: bool) -> Command {
         let mut c = Command::new("powershell");
         c.args(["-NoProfile", "-NonInteractive", "-Command", &ps]);
         c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-        return c;
+        c
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {

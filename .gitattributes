@@ -3,3 +3,6 @@
 # Windows batch files need CRLF
 *.cmd text eol=crlf
 *.ps1 text eol=crlf
+
+# test fixtures are signed byte for byte: git must never change their line endings
+src-tauri/fixtures/* -text
