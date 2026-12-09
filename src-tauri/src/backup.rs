@@ -123,7 +123,8 @@ pub fn import(
         profiles.insert(name.clone(), folder.join(cfg).to_string_lossy().to_string());
         if let Some(o) = bundle.opts.get(&p.name) {
             let mut o = o.clone();
-            o.saved_login = false; // the keychain entry did not come along
+            o.saved_login = false; // the keychain entries did not come along
+            o.saved_key = false;
             opts.insert(name.clone(), o);
         }
         added.push(name);
@@ -153,7 +154,7 @@ mod tests {
         let mut profiles = Profiles::new();
         profiles.insert("Berlin".into(), f.join("Berlin.ovpn").to_string_lossy().to_string());
         let mut opts = BTreeMap::new();
-        opts.insert("Berlin".into(), ProfileOpts { post_connect: "echo up".into(), saved_login: true, folder: "Work".into(), ..Default::default() });
+        opts.insert("Berlin".into(), ProfileOpts { post_connect: "echo up".into(), saved_login: true, saved_key: true, folder: "Work".into(), ..Default::default() });
 
         let bytes = export(&src, &profiles, &opts, "correct horse").unwrap();
         assert!(!bytes.windows(6).any(|w| w == b"client"), "the backup must be encrypted");
@@ -167,7 +168,7 @@ mod tests {
         assert_eq!(fs::read(Path::new(cfg).with_file_name("blob.p12")).unwrap(), [0u8, 159, 255, 1]);
         assert_eq!(o2["Berlin"].post_connect, "echo up");
         assert_eq!(o2["Berlin"].folder, "Work");
-        assert!(!o2["Berlin"].saved_login, "keychain entries are not restored");
+        assert!(!o2["Berlin"].saved_login && !o2["Berlin"].saved_key, "keychain entries are not restored");
         assert_eq!(import(&dst, &bytes, "correct horse", &mut p2, &mut o2).unwrap(), ["Berlin (restored)"]);
         let _ = fs::remove_dir_all(&src);
         let _ = fs::remove_dir_all(&dst);

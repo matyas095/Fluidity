@@ -213,7 +213,7 @@ if ($Bump) {
     if (Has-Command cargo) { Push-Location src-tauri; & cargo update -p fluidity --offline 2>&1 | Out-Null; Pop-Location }
     Run git add package.json src-tauri/tauri.conf.json src-tauri/Cargo.toml src-tauri/Cargo.lock
     if (-not $Dry -and (@(Git diff --cached --name-only)).Count -eq 0) {
-        Write-Host "The files already say $Version: nothing to commit, tagging the current commit."
+        Write-Host "The files already say ${Version}: nothing to commit, tagging the current commit."
     } else {
         Run git commit -m "Release $Tag"
         Run git push $Remote $Branch

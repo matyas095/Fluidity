@@ -362,6 +362,8 @@ fn remove_profile(name: String, state: State<AppState>) -> Result<(), String> {
     }
     state.mgr.opts.lock().unwrap().remove(&name);
     let _ = state.save_opts();
+    secrets::forget(&name); // do not leave a deleted connection's login in the keychain
+    secrets::forget(&format!("{name}#key"));
     if let Some(path) = state.profiles.lock().unwrap().remove(&name) {
         if let Some(dir) = managed_dir(&state, &path) {
             let _ = fs::remove_dir_all(dir); // only ever inside our own profiles folder
@@ -392,7 +394,10 @@ fn duplicate_profile(name: String, state: State<AppState>) -> Result<(), String>
         }
     };
     let copied = state.mgr.opts.lock().unwrap().get(&name).cloned();
-    if let Some(o) = copied {
+    if let Some(mut o) = copied {
+        // the keychain entries belong to the original, not to the copy
+        o.saved_login = false;
+        o.saved_key = false;
         state.mgr.opts.lock().unwrap().insert(new_name.clone(), o);
         let _ = state.save_opts();
     }
@@ -429,13 +434,32 @@ async fn connect(
     let path = state.path_of(&name)?;
     let creds = match (username, password) {
         (Some(u), Some(p)) => Some((u, p)),
-        _ if state.mgr.opts.lock().unwrap().get(&name).is_some_and(|o| o.saved_login) => secrets::load(&name),
+        _ if state.mgr.opts.lock().unwrap().get(&name).is_some_and(|o| o.saved_login) => {
+            let found = secrets::load(&name);
+            if found.is_none() {
+                // the keychain entry is gone (deleted elsewhere, locked, other account): ask again next time
+                if let Some(o) = state.mgr.opts.lock().unwrap().get_mut(&name) {
+                    o.saved_login = false;
+                }
+                let _ = state.save_opts();
+            }
+            found
+        }
         _ => None,
     };
     state.mgr.keypass.lock().unwrap().remove(&name);
     let key = match key_passphrase {
         Some(k) if !k.is_empty() => Some(k),
-        _ if state.mgr.opts.lock().unwrap().get(&name).is_some_and(|o| o.saved_key) => secrets::load(&format!("{name}#key")).map(|(_, p)| p),
+        _ if state.mgr.opts.lock().unwrap().get(&name).is_some_and(|o| o.saved_key) => {
+            let found = secrets::load(&format!("{name}#key")).map(|(_, p)| p);
+            if found.is_none() {
+                if let Some(o) = state.mgr.opts.lock().unwrap().get_mut(&name) {
+                    o.saved_key = false;
+                }
+                let _ = state.save_opts();
+            }
+            found
+        }
         _ => None,
     };
     if let Some(k) = key {

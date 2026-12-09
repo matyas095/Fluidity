@@ -40,6 +40,10 @@ fn mask_ipv4(line: &str) -> String {
     let mut out = String::with_capacity(line.len());
     let mut i = 0;
     while i < b.len() {
+        if !line.is_char_boundary(i) {
+            i += 1;
+            continue;
+        }
         if b[i].is_ascii_digit() && (i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'.')) {
             let mut j = i;
             while j < b.len() && (b[j].is_ascii_digit() || b[j] == b'.') {
@@ -53,8 +57,9 @@ fn mask_ipv4(line: &str) -> String {
                 continue;
             }
         }
-        out.push(b[i] as char);
-        i += 1;
+        let ch = line[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
     }
     out
 }
@@ -75,5 +80,7 @@ mod tests {
         assert!(r.contains("remote [host removed] 1194 udp"));
         assert!(r.contains("version 1.2.3"), "version numbers are not addresses");
         assert!(r.contains("Initialization Sequence Completed"));
+        // non-ASCII text (e.g. a Czech system) must come through unharmed
+        assert_eq!(redact("Připojeno přes 192.168.1.20 – žluťoučký kůň"), "Připojeno přes 192.168.x.x – žluťoučký kůň");
     }
 }

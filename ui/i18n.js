@@ -34,6 +34,8 @@ const CS = {
   "Copy diagnostics": "Kopírovat diagnostiku", "Forget saved login": "Zapomenout uložené přihlášení",
   "Remember in the system keychain": "Zapamatovat v systémové klíčence",
   "Private key passphrase": "Heslo k soukromému klíči", "Wrong private key passphrase.": "Špatné heslo k soukromému klíči.",
+  "This connection needs a username and password: sign in.": "Toto připojení vyžaduje uživatelské jméno a heslo: přihlaste se.",
+  "This connection's private key is password-protected: enter its passphrase.": "Soukromý klíč tohoto připojení je chráněn heslem: zadejte ho.",
   Folder: "Složka", "Only these networks": "Pouze tyto sítě", "Search connections…": "Hledat připojení…",
   Download: "Stahování", Upload: "Odesílání",
   Username: "Uživatelské jméno", Password: "Heslo", Name: "Název",

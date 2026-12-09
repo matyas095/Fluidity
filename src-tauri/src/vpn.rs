@@ -266,7 +266,7 @@ pub(crate) fn elevated(bin: &str, args: &[String], wait: bool) -> Command {
         c.arg("-e")
             .arg(format!("do shell script \"{esc}\" with administrator privileges"));
         let _ = wait;
-        return c;
+        c
     }
     #[cfg(windows)]
     {
@@ -330,6 +330,15 @@ pub fn connect(
         .find(|r| !r.ok && (r.id == "elevation" || r.id == if wg { "wireguard" } else { "openvpn" }))
     {
         return Err(format!("{} is not installed. {}", missing.label, missing.hint));
+    }
+    if !wg {
+        // OpenVPN would otherwise sit silently waiting on a console that does not exist
+        if store::needs_auth(path) && creds.is_none() {
+            return Err("This connection needs a username and password: sign in.".into());
+        }
+        if store::needs_key_pass(path) && !mgr.keypass.lock().unwrap().contains_key(name) {
+            return Err("This connection's private key is password-protected: enter its passphrase.".into());
+        }
     }
     mgr.logs.lock().unwrap().insert(name.into(), Vec::new());
     mgr.last_hint.lock().unwrap().remove(name);
