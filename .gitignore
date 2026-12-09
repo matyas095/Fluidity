@@ -66,3 +66,8 @@ Desktop.ini
 
 # Windows installers bundled into the setup (npm run vpn:fetch)
 src-tauri/vpn-installers/
+
+# ...except what the build and the tests embed (public key placeholder, test signature fixtures)
+!src-tauri/update-signing-key.asc
+!src-tauri/fixtures/
+!src-tauri/fixtures/*
