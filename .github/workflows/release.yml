@@ -24,8 +24,75 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # The release, made ONCE before anything is built (the builds then upload into it by its id). A new release is a
+  # DRAFT: it goes public only when you publish it on GitHub (Releases → Edit → Publish release). A release that
+  # already exists for the tag, a draft or a published one (rebuilding a tag), is used as it is.
+  # (Each build used to look for the release itself: builds that started together all found none and each made its
+  # own, so v1.0.0 ended up as two releases, a draft with the Windows and macOS files and a public one with only the
+  # Linux files.)
+  release:
+    name: Release
+    runs-on: ubuntu-latest
+    outputs:
+      id: ${{ steps.release.outputs.id }}
+    env:
+      TAG: ${{ github.event.inputs.tag || github.ref_name }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      REPO: ${{ github.repository }}
+      NOTES: |
+                ## Download
+
+                The files are listed by system: **1** Windows, **2** Linux, **3** macOS Apple Silicon, **4** macOS Intel.
+
+                | System | File |
+                |---|---|
+                | Windows | `*_1-Windows_x64-setup.exe` (installer; it offers to install OpenVPN and WireGuard for you) |
+                | Linux | `*_2-Linux_x64.AppImage` (any distribution: `chmod +x` and run), `*.deb` (Debian/Ubuntu) or `*.rpm` (Fedora) |
+                | macOS, Apple Silicon (M1–M4) | `*_3-macOS-Apple-Silicon.dmg` |
+                | macOS, Intel | `*_4-macOS-Intel.dmg` |
+
+                The Windows setup asks whether to install OpenVPN and WireGuard for you (answer No to install them yourself).
+
+                (`*.app.tar.gz`: the same macOS app, packed — the `.dmg` is the one to install.)
+
+                Fluidity is a front-end: install the VPN software it drives. **OpenVPN** is needed for `.ovpn` files and
+                **WireGuard** for WireGuard `.conf` files (Linux: `sudo apt install openvpn wireguard-tools`; macOS:
+                `brew install openvpn wireguard-tools`; Windows: the official OpenVPN and WireGuard installers).
+                Connecting asks for administrator rights (polkit / UAC / macOS password prompt).
+
+                The Windows apps are not code-signed: SmartScreen may ask to confirm ("More info" → "Run anyway"). The macOS
+                apps are signed ad hoc, not notarized: open the app with right-click → Open the first time (or run
+                `xattr -cr "/Applications/Fluidity.app"`).
+
+                When `SHA256SUMS` and `SHA256SUMS.asc` are attached, check a download with GPG:
+                `gpg --import fluidity-signing-key.asc` (once), then
+                `gpg --verify SHA256SUMS.asc SHA256SUMS` and `sha256sum --ignore-missing -c SHA256SUMS`.
+    steps:
+      - name: Find or create the release
+        id: release
+        shell: bash
+        run: |
+          # every release of the repository, drafts too (the token may see them), with this tag
+          find_release() { gh api "repos/$REPO/releases?per_page=100" --jq ".[] | select(.tag_name == \"$TAG\") | \"\(.id) \(.draft)\"" | head -1; }
+          found="$(find_release)"
+          if [ -n "$found" ]; then
+            id="${found% *}"
+            echo "The release of $TAG exists (id $id, draft: ${found#* }): the files are added to it"
+          else
+            gh api "repos/$REPO/git/ref/tags/$TAG" >/dev/null || { echo "::error::There is no tag $TAG"; exit 1; }
+            pre=false
+            [[ "$TAG" == *-* ]] && pre=true
+            # the id comes back with the answer: a new draft is not in the list of releases right away
+            id="$(gh api -X POST "repos/$REPO/releases" -f tag_name="$TAG" -f name="Fluidity $TAG" -f body="$NOTES" \
+                  -F draft=true -F prerelease=$pre --jq .id)"
+            [[ "$id" =~ ^[0-9]+$ ]] || { echo "::error::Creating the release of $TAG failed: $id"; exit 1; }
+            echo "Created the draft release of $TAG (id $id)"
+          fi
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+
   build:
     name: Build (${{ matrix.name }})
+    needs: release
     strategy:
       fail-fast: false
       matrix:
@@ -42,12 +109,15 @@ jobs:
             args: ""
             asset: 2-Linux_x64
           - name: macOS (Apple Silicon)
-            os: macos-latest
+            # built (cross-compiled) on an Intel runner: the Apple Silicon runners (macos-latest) were often not given
+            # to the job for lack of capacity (v1.0.0: the Intel build in one run, this one in the next)
+            os: macos-15-intel
             args: "--target aarch64-apple-darwin"
             rust-targets: aarch64-apple-darwin
             asset: 3-macOS-Apple-Silicon
           - name: macOS (Intel)
-            os: macos-15-intel # a real Intel runner: separate pool from the (scarce) Apple Silicon ones
+            # a native Intel runner
+            os: macos-15-intel
             args: "--target x86_64-apple-darwin"
             rust-targets: x86_64-apple-darwin
             asset: 4-macOS-Intel
@@ -89,20 +159,6 @@ jobs:
             console.log(`version ${v} → package.json, tauri.conf.json, Cargo.toml`);
           '
 
-      # A new release is created as a DRAFT and goes public only when you publish it on GitHub (Releases → Edit →
-      # Publish release). A release that is already public stays public (e.g. when rebuilding a tag).
-      - name: Draft unless the release is already published
-        shell: bash
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
-            echo "$TAG is already published: it stays published"
-            echo "RELEASE_DRAFT=false" >> "$GITHUB_ENV"
-          else
-            echo "RELEASE_DRAFT=true" >> "$GITHUB_ENV"
-          fi
-
       - name: Linux dependencies
         if: runner.os == 'Linux'
         run: |
@@ -138,38 +194,8 @@ jobs:
           # the app checks this repository's releases for updates
           FLUIDITY_REPO: ${{ github.repository }}
         with:
-          tagName: ${{ env.TAG }}
-          releaseName: Fluidity ${{ env.TAG }}
-          releaseBody: |
-            ## Download
-
-            The files are listed by system: **1** Windows, **2** Linux, **3** macOS Apple Silicon, **4** macOS Intel.
-
-            | System | File |
-            |---|---|
-            | Windows | `*_1-Windows_x64-setup.exe` (installer; it offers to install OpenVPN and WireGuard for you) |
-            | Linux | `*_2-Linux_x64.AppImage` (any distribution: `chmod +x` and run), `*.deb` (Debian/Ubuntu) or `*.rpm` (Fedora) |
-            | macOS, Apple Silicon (M1–M4) | `*_3-macOS-Apple-Silicon.dmg` |
-            | macOS, Intel | `*_4-macOS-Intel.dmg` |
-
-            The Windows setup asks whether to install OpenVPN and WireGuard for you (answer No to install them yourself).
-
-            (`*.app.tar.gz`: the same macOS app, packed — the `.dmg` is the one to install.)
-
-            Fluidity is a front-end: install the VPN software it drives. **OpenVPN** is needed for `.ovpn` files and
-            **WireGuard** for WireGuard `.conf` files (Linux: `sudo apt install openvpn wireguard-tools`; macOS:
-            `brew install openvpn wireguard-tools`; Windows: the official OpenVPN and WireGuard installers).
-            Connecting asks for administrator rights (polkit / UAC / macOS password prompt).
-
-            The Windows apps are not code-signed: SmartScreen may ask to confirm ("More info" → "Run anyway"). The macOS
-            apps are signed ad hoc, not notarized: open the app with right-click → Open the first time (or run
-            `xattr -cr "/Applications/Fluidity.app"`).
-
-            When `SHA256SUMS` and `SHA256SUMS.asc` are attached, check a download with GPG:
-            `gpg --import fluidity-signing-key.asc` (once), then
-            `gpg --verify SHA256SUMS.asc SHA256SUMS` and `sha256sum --ignore-missing -c SHA256SUMS`.
-          releaseDraft: ${{ env.RELEASE_DRAFT == 'true' }}
-          prerelease: ${{ contains(env.TAG, '-') }}
+          # the release made (or found) once by the `release` job: every build uploads into that one
+          releaseId: ${{ needs.release.outputs.id }}
           args: ${{ matrix.args }}
           # one name scheme for every file, sorted by system (see `asset` above); [setup] = "-setup" for the .exe
           assetNamePattern: Fluidity_[version]_${{ matrix.asset }}[setup][ext]
