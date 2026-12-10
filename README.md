@@ -57,7 +57,7 @@ How it works per system:
 
 | | Linux | macOS | Windows |
 |---|---|---|---|
-| Administrator rights | `pkexec` (polkit) | `osascript` password prompt | UAC through PowerShell |
+| Administrator rights | `pkexec` (polkit), asked **once per session**: one root helper serves every connect, disconnect and kill-switch change until the app closes | `osascript` password prompt (each time) | UAC through PowerShell (each time) |
 | OpenVPN | `openvpn` | `openvpn` (Homebrew) | OpenVPN installer (`C:\Program Files\OpenVPN`) |
 | WireGuard | `wg-quick up/down` | `wg-quick` (Homebrew) | `wireguard.exe` tunnel service |
 

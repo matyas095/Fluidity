@@ -2,6 +2,8 @@
 
 mod backup;
 mod diagnostics;
+#[cfg(target_os = "linux")]
+mod helper;
 mod hints;
 mod killswitch;
 mod network;

@@ -11,7 +11,7 @@ use std::{
     io::{BufRead, BufReader, Read, Seek, SeekFrom, Write},
     net::{SocketAddr, TcpListener, TcpStream},
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
+    process::{Child, Command},
     sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex},
     thread,
     time::{Duration, Instant},
@@ -21,9 +21,42 @@ use tauri::{AppHandle, Emitter, Manager as _};
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 
+/// What started OpenVPN: a process of ours (pkexec / osascript / powershell), or, on Linux, a job in the one
+/// administrator helper (so the password is asked once per session).
+pub enum Launcher {
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
+    Proc(Child),
+    #[cfg(target_os = "linux")]
+    Job(Arc<crate::helper::Job>, u16),
+}
+
+impl Launcher {
+    /// Some(success) once it has ended.
+    fn try_exit(&mut self) -> Option<bool> {
+        match self {
+            Launcher::Proc(c) => c.try_wait().ok().flatten().map(|s| s.success()),
+            #[cfg(target_os = "linux")]
+            Launcher::Job(j, _) => j.exit_code().map(|c| c == 0),
+        }
+    }
+    fn kill(&mut self) {
+        match self {
+            Launcher::Proc(c) => {
+                let _ = c.kill();
+            }
+            #[cfg(target_os = "linux")]
+            Launcher::Job(_, port) => {
+                // by its (unique) management port: the helper cannot be asked for a pid
+                let cmd = crate::helper::command("pkill", &["-TERM".into(), "-f".into(), format!("management 127.0.0.1 {port}")]);
+                let _ = crate::helper::output(&cmd);
+            }
+        }
+    }
+}
+
 pub struct Conn {
     stream: Arc<Mutex<Option<TcpStream>>>,
-    child: Arc<Mutex<Option<Child>>>,
+    child: Arc<Mutex<Option<Launcher>>>,
     /// set when the person asked to disconnect (so a dropped link is told apart from a stop)
     stop: Arc<AtomicBool>,
     /// Some((config copy, interface name)) for WireGuard
@@ -250,6 +283,7 @@ fn sh_quote(s: &str) -> String {
 
 /// Build a command that runs `bin args…` with administrator rights.
 /// `wait`: block until the program finishes (false = launch and detach where the OS allows).
+#[cfg_attr(target_os = "linux", allow(dead_code))]
 pub(crate) fn elevated(bin: &str, args: &[String], wait: bool) -> Command {
     #[cfg(target_os = "macos")]
     {
@@ -297,6 +331,20 @@ pub(crate) fn elevated(bin: &str, args: &[String], wait: bool) -> Command {
     }
 }
 
+/// Runs `bin args…` as administrator and waits. On Linux this goes through the session's one helper (the password is
+/// asked once); elsewhere each call asks.
+pub(crate) fn elevated_output(bin: &str, args: &[String]) -> std::io::Result<std::process::Output> {
+    #[cfg(target_os = "linux")]
+    {
+        crate::helper::output(&crate::helper::command(bin, args)).map_err(std::io::Error::other)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        elevated(bin, args, true).output()
+    }
+}
+
+#[cfg_attr(target_os = "linux", allow(dead_code))]
 fn pipe_lines<R: Read + Send + 'static>(
     r: R,
     app: AppHandle,
@@ -354,7 +402,7 @@ pub fn connect(
 
 pub fn disconnect(app: &AppHandle, mgr: &Arc<Manager>, name: &str, blocking: bool) {
     enum Act {
-        Ovpn(Arc<Mutex<Option<TcpStream>>>, Arc<Mutex<Option<Child>>>),
+        Ovpn(Arc<Mutex<Option<TcpStream>>>, Arc<Mutex<Option<Launcher>>>),
         Wg(PathBuf, String),
     }
     let act = match mgr.conns.lock().unwrap().get(name) {
@@ -393,7 +441,7 @@ pub fn disconnect(app: &AppHandle, mgr: &Arc<Manager>, name: &str, blocking: boo
                 .unwrap_or(false);
             if !sent {
                 if let Some(ch) = child.lock().unwrap().as_mut() {
-                    let _ = ch.kill();
+                    ch.kill();
                 }
             }
         }
@@ -491,18 +539,33 @@ fn connect_ovpn(
     }
 
     set_state(app, mgr, name, "Connecting");
-    let mut cmd = elevated(&openvpn_bin(settings), &args, false);
-    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut child = cmd.spawn().map_err(|e| {
-        set_state(app, mgr, name, "Disconnected");
-        format!("could not start elevated openvpn: {e}")
-    })?;
-    if let Some(o) = child.stdout.take() {
-        pipe_lines(o, app.clone(), mgr.clone(), name.into());
-    }
-    if let Some(e) = child.stderr.take() {
-        pipe_lines(e, app.clone(), mgr.clone(), name.into());
-    }
+    #[cfg(target_os = "linux")]
+    let child = {
+        let cmd = crate::helper::command(&openvpn_bin(settings), &args);
+        let (a2, m2, n2) = (app.clone(), mgr.clone(), name.to_string());
+        let job = crate::helper::spawn(&cmd, Box::new(move |l| push_log(&a2, &m2, &n2, l))).map_err(|e| {
+            set_state(app, mgr, name, "Disconnected");
+            format!("could not start elevated openvpn: {e}")
+        })?;
+        Launcher::Job(job, port)
+    };
+    #[cfg(not(target_os = "linux"))]
+    let child = {
+        use std::process::Stdio;
+        let mut cmd = elevated(&openvpn_bin(settings), &args, false);
+        cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut child = cmd.spawn().map_err(|e| {
+            set_state(app, mgr, name, "Disconnected");
+            format!("could not start elevated openvpn: {e}")
+        })?;
+        if let Some(o) = child.stdout.take() {
+            pipe_lines(o, app.clone(), mgr.clone(), name.into());
+        }
+        if let Some(e) = child.stderr.take() {
+            pipe_lines(e, app.clone(), mgr.clone(), name.into());
+        }
+        Launcher::Proc(child)
+    };
 
     let stream = Arc::new(Mutex::new(None));
     let child = Arc::new(Mutex::new(Some(child)));
@@ -611,7 +674,7 @@ fn monitor(
     name: String,
     port: u16,
     logfile: PathBuf,
-    launcher: Arc<Mutex<Option<Child>>>,
+    launcher: Arc<Mutex<Option<Launcher>>>,
     stream_slot: Arc<Mutex<Option<TcpStream>>>,
     stop: Arc<AtomicBool>,
     credfile: Option<PathBuf>,
@@ -720,10 +783,10 @@ fn monitor(
         }
 
         if let Some(ch) = launcher.lock().unwrap().as_mut() {
-            if let Ok(Some(status)) = ch.try_wait() {
-                // pkexec stays alive as openvpn; osascript/powershell exit right after launching
+            if let Some(success) = ch.try_exit() {
+                // pkexec / the helper job stay alive as openvpn; osascript/powershell exit right after launching
                 let stays_alive = cfg!(all(unix, not(target_os = "macos")));
-                if stays_alive || !status.success() {
+                if stays_alive || !success {
                     break;
                 }
             }
@@ -854,8 +917,7 @@ fn wg_run(
     let (app, mgr, name) = (app.clone(), mgr.clone(), name.to_string());
     let work = move || {
         let (bin, args) = wg_command(verb, &cfg, &iface);
-        let mut cmd = elevated(&bin, &args, true);
-        let ok = match cmd.output() {
+        let ok = match elevated_output(&bin, &args) {
             Ok(o) => {
                 for l in String::from_utf8_lossy(&o.stdout)
                     .lines()

@@ -107,21 +107,14 @@ pub fn apply(server: &str, tunnel_ip: &str) -> Result<(), String> {
     let _ = tunnel_ip;
     #[cfg(target_os = "linux")]
     {
-        use std::{io::Write, process::{Command, Stdio}};
+        use crate::helper::{output, quote};
         let rules = ruleset(server)?;
-        let mut child = Command::new("pkexec")
-            .args(["nft", "-f", "-"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| format!("could not start nft: {e}"))?;
-        child.stdin.take().ok_or("no stdin")?.write_all(rules.as_bytes()).map_err(|e| e.to_string())?;
-        let out = child.wait_with_output().map_err(|e| e.to_string())?;
+        // through the session's one administrator helper (no second password prompt)
+        let out = output(&format!("printf '%s' {} | nft -f -", quote(&rules)))?;
         return if out.status.success() {
             Ok(())
         } else {
-            Err(format!("nft failed: {}", String::from_utf8_lossy(&out.stderr).trim()))
+            Err(format!("nft failed: {}", String::from_utf8_lossy(&out.stdout).trim()))
         };
     }
     #[cfg(target_os = "macos")]
@@ -139,11 +132,8 @@ pub fn apply(server: &str, tunnel_ip: &str) -> Result<(), String> {
 pub fn remove() -> Result<(), String> {
     #[cfg(target_os = "linux")]
     {
-        let out = std::process::Command::new("pkexec")
-            .args(["nft", "delete", "table", "inet", TABLE])
-            .output()
-            .map_err(|e| format!("could not start nft: {e}"))?;
-        let err = String::from_utf8_lossy(&out.stderr);
+        let out = crate::helper::output(&crate::helper::command("nft", &["delete".into(), "table".into(), "inet".into(), TABLE.into()]))?;
+        let err = String::from_utf8_lossy(&out.stdout);
         // "No such file or directory": the table is already gone, which is what we want
         return if out.status.success() || err.contains("No such file") {
             Ok(())
