@@ -23,7 +23,7 @@ async function boot(settingsOverride = {}) {
     list: profiles, get_settings: settings, set_settings: null, openvpn_version: "OpenVPN 2.6", config_dir: "/cfg", app_version: "1.0.0",
     check_requirements: [{ id: "openvpn", label: "OpenVPN", ok: false, detail: "", hint: "Install it", needed_for: ".ovpn", optional: false },
                          { id: "dns", label: "DNS helper", ok: false, detail: "", hint: "Install helper", needed_for: "DNS", optional: true }],
-    kill_switch_status: false, get_autostart: false, set_autostart: null, get_stats: { bytes_in: 2048, bytes_out: 4096, tunnel_ip: "10.8.0.6", server_ip: "203.0.113.7", since: Math.floor(Date.now() / 1000) - 75 },
+    kill_switch_status: false, get_autostart: false, set_autostart: null, get_stats: { bytes_in: 2048, bytes_out: 4096, tunnel_ip: "10.8.0.6", server_ip: "203.0.113.7", since: Math.floor(Date.now() / 1000) - 75, handshake: Math.floor(Date.now() / 1000) - 12 },
     get_opts: { pre_connect: "echo hi", post_connect: "", pre_disconnect: "", post_disconnect: "", kill_switch: true, folder: "Work", split_routes: "10.0.0.0/8", saved_login: false },
     get_log: ["line one", "line two"], create_profile: { name: "New", warnings: [] }, import_url: { name: "Linked", warnings: [] },
     wg_genkey: { private_key: "PRIV", public_key: "PUB" }, save_login: null, save_key_passphrase: null, forget_login: null, diagnostics: "DIAG TEXT", export_backup: 2, import_backup: ["Restored one"], set_opts: null, connect: null, disconnect: null, remove_kill_switch: null,
@@ -83,6 +83,22 @@ d.querySelector(".item").dispatchEvent(new w.MouseEvent("contextmenu", { bubbles
 [...d.querySelectorAll("#menu div")].find((x) => x.textContent === "Details…").click(); await sleep(40);
 const det = d.querySelector("#det").textContent;
 ok(det.includes("Tunnel IP:   10.8.0.6") && det.includes("Downloaded:  2.0 KB") && det.includes("Uploaded:    4.0 KB") && /Connected:   00:01:1\d/.test(det), "details show tunnel IP, traffic and duration");
+ok(/Handshake:   1\d s ago \(/.test(det), "details show the latest handshake");
+
+// "Connected, no handshake" next to the state of a WireGuard row
+{
+  const now = Math.floor(Date.now() / 1000);
+  handlers["vpn-state"][0]({ payload: { name: "Home WG", state: "Connected" } });
+  const note = () => [...d.querySelectorAll(".item")].find((r) => r.textContent.includes("Home WG")).querySelector(".status").textContent;
+  const wg = (hs) => handlers["vpn-stats"][0]({ payload: { name: "Home WG", stats: { bytes_in: 0, bytes_out: 0, tunnel_ip: "", server_ip: "", since: now, handshake: hs } } });
+  wg(now - 20); ok(note() === "Connected", "recent handshake: nothing next to Connected");
+  wg(now - 400); ok(/^Connected, no handshake for 7 min$/.test(note()), "old handshake: \"no handshake for 7 min\" (" + note() + ")");
+  wg(now - 5); ok(note() === "Connected", "a new handshake removes the note");
+  wg(0); ok(note() === "Connected", "no handshake yet: not shown during the first seconds");
+  const berlin = [...d.querySelectorAll(".item")].find((r) => r.textContent.includes("Berlin")).querySelector(".status").textContent;
+  ok(berlin === "Connected", "OpenVPN rows never get the note");
+  handlers["vpn-state"][0]({ payload: { name: "Home WG", state: "Disconnected" } });
+}
 handlers["vpn-stats"][0]({ payload: { name: "Berlin", stats: { bytes_in: 5 * 1048576, bytes_out: 0, tunnel_ip: "10.8.0.6", server_ip: "203.0.113.7", since: Math.floor(Date.now() / 1000) - 3700 } } });
 ok(d.querySelector("#det").textContent.includes("5.0 MB") && d.querySelector("#det").textContent.includes("01:01:"), "a vpn-stats event updates the open details");
 d.querySelector("#d-ok").click();
@@ -196,6 +212,7 @@ ok(d.querySelector("#s-lang").value === "cs", "language selector shows Čeština
   bd.querySelector("#s-trusted").value = "Home"; bd.querySelector("#s-trusted").dispatchEvent(new b.w.Event("change")); await sleep(10);
   const sw = b.calls.filter((c) => c[0] === "set_settings").pop();
   ok(sw && sw[1].settings.wifi_rules === true && sw[1].settings.trusted_networks === "Home", "wifi rules saved");
+
 }
 
 console.log(failed ? `\n${failed} FAILED` : "\nall UI checks passed");

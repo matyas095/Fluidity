@@ -90,6 +90,65 @@ pub struct Stats {
     pub server_ip: String,
     /// unix seconds when the connection came up
     pub since: u64,
+    /// unix seconds of the latest handshake with the server. WireGuard: read from `wg show` (Linux only: it needs the
+    /// administrator helper); `Some(0)` = none yet. OpenVPN: the latest TLS handshake seen in the log (the first one
+    /// and every renegotiation). `None` = not known / not available here.
+    pub handshake: Option<u64>,
+}
+
+/// `wg show <iface> dump` → (latest handshake of any peer in unix seconds (0 = never), bytes received, bytes sent,
+/// endpoint). The first line is the interface, every other line a peer:
+/// `public-key  preshared-key  endpoint  allowed-ips  latest-handshake  rx  tx  keepalive`.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn parse_wg_dump(text: &str) -> (u64, u64, u64, String) {
+    let (mut hs, mut rx, mut tx, mut ep) = (0u64, 0u64, 0u64, String::new());
+    for line in text.lines().skip(1) {
+        let f: Vec<&str> = line.split('\t').collect();
+        if f.len() < 7 {
+            continue;
+        }
+        hs = hs.max(f[4].parse().unwrap_or(0));
+        rx += f[5].parse().unwrap_or(0);
+        tx += f[6].parse().unwrap_or(0);
+        if ep.is_empty() && f[2] != "(none)" {
+            ep = f[2].rsplit_once(':').map(|(h, _)| h.trim_matches(|c| c == '[' || c == ']').to_string()).unwrap_or_default();
+        }
+    }
+    (hs, rx, tx, ep)
+}
+
+/// While a WireGuard connection is up, reads its handshake time and traffic from `wg show` every few seconds.
+/// Linux only: `wg show` needs root, which the session's one administrator helper has (no extra prompt); on macOS and
+/// Windows it would ask for the password at every reading.
+#[cfg(target_os = "linux")]
+fn watch_wg(app: AppHandle, mgr: Arc<Manager>, name: String, iface: String) {
+    thread::spawn(move || {
+        let bin = resolve_tool("", "wg", &["/usr/bin/wg", "/usr/local/bin/wg"]);
+        thread::sleep(Duration::from_millis(800));
+        loop {
+            let up = mgr.states.lock().unwrap().get(&name).is_some_and(|s| s == "Connected") && mgr.conns.lock().unwrap().contains_key(&name);
+            if !up {
+                break;
+            }
+            let Ok(o) = elevated_output(&bin, &["show".into(), iface.clone(), "dump".into()]) else { break };
+            if o.status.success() {
+                let (hs, rx, tx, ep) = parse_wg_dump(&String::from_utf8_lossy(&o.stdout));
+                let snapshot = {
+                    let mut all = mgr.stats.lock().unwrap();
+                    let Some(st) = all.get_mut(&name) else { break };
+                    st.handshake = Some(hs);
+                    st.bytes_in = rx;
+                    st.bytes_out = tx;
+                    if st.server_ip.is_empty() {
+                        st.server_ip = ep;
+                    }
+                    st.clone()
+                };
+                let _ = app.emit("vpn-stats", json!({ "name": name, "stats": snapshot }));
+            }
+            thread::sleep(Duration::from_secs(5));
+        }
+    });
 }
 
 // ---------- events ----------
@@ -196,6 +255,16 @@ pub fn remove_killswitch(app: &AppHandle, mgr: &Manager) -> Result<(), String> {
 
 fn push_log(app: &AppHandle, mgr: &Manager, name: &str, line: &str) {
     store_log(app, mgr, name, line);
+    // OpenVPN prints this for every TLS handshake (the first and each renegotiation): the time of the latest one
+    if line.contains("VERIFY OK: depth=0") {
+        let snapshot = {
+            let mut all = mgr.stats.lock().unwrap();
+            let st = all.entry(name.to_string()).or_default();
+            st.handshake = Some(now_secs());
+            st.clone()
+        };
+        let _ = app.emit("vpn-stats", json!({ "name": name, "stats": snapshot }));
+    }
     if line.contains("AUTH_FAILED") {
         // a saved login that the server rejects is forgotten, so it is not tried again and again
         if let Some(state) = app.try_state::<crate::AppState>() {
@@ -935,8 +1004,13 @@ fn wg_run(
         };
         match (verb, ok) {
             ("up", true) => {
-                mgr.stats.lock().unwrap().insert(name.clone(), Stats { since: now_secs(), ..Default::default() });
+                mgr.stats.lock().unwrap().insert(
+                    name.clone(),
+                    Stats { since: now_secs(), handshake: cfg!(target_os = "linux").then_some(0), ..Default::default() },
+                );
                 set_state(&app, &mgr, &name, "Connected");
+                #[cfg(target_os = "linux")]
+                watch_wg(app.clone(), mgr.clone(), name.clone(), iface.clone());
                 if let Err(e) = hook(&app, &mgr, &name, "post_connect") {
                     push_log(&app, &mgr, &name, &format!("[post_connect] {e}"));
                 }
@@ -1084,5 +1158,16 @@ mod tests {
         let ids: Vec<_> = r.iter().map(|x| x.id).collect();
         assert_eq!(&ids[..3], ["openvpn", "wireguard", "elevation"]);
         assert!(!r[0].ok && r[0].hint.contains("openvpn"));
+    }
+
+    #[test]
+    fn reads_the_handshake_from_wg_dump() {
+        let dump = "PRIV\tPUB\t51820\toff\n\
+                    PEER1\t(none)\t94.112.80.71:51820\t0.0.0.0/0\t1700000100\t2048\t1024\t25\n\
+                    PEER2\t(none)\t(none)\t10.0.0.2/32\t1700000500\t10\t20\toff\n";
+        assert_eq!(parse_wg_dump(dump), (1700000500, 2058, 1044, "94.112.80.71".to_string()));
+        // no peer has shaken hands yet / ipv6 endpoint / garbage
+        assert_eq!(parse_wg_dump("PRIV\tPUB\t0\toff\nP\t(none)\t[2001:db8::1]:51820\t0.0.0.0/0\t0\t0\t0\toff\n"), (0, 0, 0, "2001:db8::1".to_string()));
+        assert_eq!(parse_wg_dump("nonsense"), (0, 0, 0, String::new()));
     }
 }

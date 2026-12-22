@@ -45,7 +45,9 @@ main { flex: 1; min-height: 0; position: relative; }
 .lock.on { background: var(--lock-on); }
 .item .name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tag { font-size: 11px; color: var(--dim); }
-.status { min-width: 100px; text-align: right; }
+.status { min-width: 100px; text-align: right; white-space: nowrap; }
+.hsnote { color: #e6b422; background: none; }
+[data-theme="light"] .hsnote { color: #a06a00; }
 
 .bottombar { display: flex; align-items: center; gap: 6px; padding: 6px 0 8px; }
 .group { display: flex; }

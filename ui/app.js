@@ -60,7 +60,7 @@ function rowEl(it, inFolder) {
     <span class="name">${esc(it.name)}</span>
     ${it.kind === "WireGuard" ? '<span class="tag">WireGuard</span>' : ""}
     ${it.state === "Connected" ? sparkSvg(it.name) : ""}
-    <span class="status">${it.state}</span>`;
+    <span class="status">${it.state}<span class="hsnote" data-n="${esc(it.name)}"></span></span>`;
   row.onclick = () => select(it.name);
   row.ondblclick = () => toggle(it.name);
   row.oncontextmenu = (e) => {
@@ -75,6 +75,28 @@ function visibleItems() {
   const q = ($("#search").value || "").trim().toLowerCase();
   return q ? items.filter((i) => i.name.toLowerCase().includes(q) || (i.folder || "").toLowerCase().includes(q)) : items;
 }
+
+// "Connected, no handshake": a WireGuard connection that is up but has not (or not for a long time) shaken hands with
+// the server. Nothing is shown while the handshake is recent, and for OpenVPN. `hsInfo[name] = {hs, seen}`, fed by the
+// vpn-stats events (hs: unix seconds, 0 = none yet; undefined = not known here).
+const hsInfo = {};
+const HS_GRACE_MS = 10000; // the first handshake needs a moment
+const HS_STALE_S = 180;    // WireGuard re-keys about every 2 minutes while traffic flows
+function hsNote(name) {
+  const it = info(name), h = hsInfo[name];
+  if (!it || it.kind !== "WireGuard" || it.state !== "Connected" || !h || h.hs == null) return "";
+  if (h.hs === 0) return Date.now() - h.seen > HS_GRACE_MS ? ", " + t("no handshake") : "";
+  const ago = Math.floor(Date.now() / 1000) - h.hs;
+  if (ago <= HS_STALE_S) return "";
+  return ", " + t("no handshake for") + " " + (ago < 5400 ? Math.round(ago / 60) + " min" : (ago / 3600).toFixed(1) + " h");
+}
+function updateNotes() {
+  document.querySelectorAll(".hsnote").forEach((el) => {
+    const n = hsNote(el.dataset.n);
+    el.textContent = n;
+  });
+}
+setInterval(updateNotes, 3000);
 
 function render() {
   const list = $("#list");
@@ -100,6 +122,7 @@ function render() {
     if (open) for (const it of inside) list.appendChild(rowEl(it, true));
   }
   translateTree(list);
+  updateNotes();
 }
 $("#search").oninput = render;
 
@@ -286,6 +309,18 @@ async function showDetails() {
   renderDetails();
 }
 
+// the latest handshake with the server: "12 s ago (14:03:22)". WireGuard re-keys about every 2 minutes while traffic
+// flows, so a much older one means the tunnel is not working.
+function fmtHandshake(ts, kind) {
+  if (ts == null) return t(kind === "WireGuard" ? "not available on this system (needs the Linux admin helper)" : "none seen yet");
+  if (ts === 0) return t("none yet (no traffic has gone through the tunnel?)");
+  const ago = Math.max(0, Math.floor(Date.now() / 1000) - ts);
+  const age = ago < 90 ? `${ago} s` : ago < 5400 ? `${Math.round(ago / 60)} min` : `${(ago / 3600).toFixed(1)} h`;
+  const at = new Date(ts * 1000).toLocaleTimeString();
+  const stale = kind === "WireGuard" && ago > 180 ? "  ⚠ " + t("old: the tunnel may not be working") : "";
+  return `${age} ${t("ago")} (${at})${stale}`;
+}
+
 function renderDetails() {
   if (!liveDetails) return;
   const it = info(liveDetails.name);
@@ -302,7 +337,8 @@ function renderDetails() {
     lines.push("", `Connected:   ${fmtDur(Math.max(0, Math.floor(Date.now() / 1000) - st.since))}`);
     if (st.tunnel_ip) lines.push(`Tunnel IP:   ${st.tunnel_ip}`);
     if (st.server_ip) lines.push(`Server:      ${st.server_ip}`);
-    if (it.kind === "OpenVPN") lines.push(`Downloaded:  ${fmtBytes(st.bytes_in)}`, `Uploaded:    ${fmtBytes(st.bytes_out)}`);
+    lines.push(`Handshake:   ${fmtHandshake(st.handshake, it.kind)}`);
+    if (it.kind === "OpenVPN" || st.handshake != null) lines.push(`Downloaded:  ${fmtBytes(st.bytes_in)}`, `Uploaded:    ${fmtBytes(st.bytes_out)}`);
   }
   liveDetails.el.textContent = lines.join("\n");
   drawGraph(it.name);
@@ -727,7 +763,7 @@ $("#btn-update").onclick = () => checkForUpdate({ manual: true });
 listen("vpn-state", ({ payload }) => {
   const it = info(payload.name);
   if (it) it.state = payload.state;
-  if (payload.state !== "Connected") { delete hist[payload.name]; delete last[payload.name]; }
+  if (payload.state !== "Connected") { delete hist[payload.name]; delete last[payload.name]; delete hsInfo[payload.name]; }
   render();
 });
 listen("vpn-hint", ({ payload }) => toast(payload.hint));
@@ -735,6 +771,8 @@ listen("auth-failed", () => refresh());
 listen("key-failed", () => { toast("Wrong private key passphrase."); refresh(); });
 listen("vpn-stats", ({ payload }) => {
   const s = payload.stats, prev = last[payload.name];
+  if (s.handshake != null) hsInfo[payload.name] = { hs: s.handshake, seen: hsInfo[payload.name]?.seen ?? Date.now() };
+  updateNotes();
   const now = Date.now();
   if (prev && now > prev.t) {
     const dt = (now - prev.t) / 1000;

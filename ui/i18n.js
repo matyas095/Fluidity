@@ -48,6 +48,9 @@ const CS = {
   "Private key": "Soukromý klíč", "Public key": "Veřejný klíč", Generate: "Vygenerovat", Address: "Adresa",
   Endpoint: "Koncový bod", "Allowed IPs": "Povolené IP", "Preshared key (optional)": "Sdílený klíč (volitelný)",
   Create: "Vytvořit", Import: "Importovat", "Link to a configuration (https)": "Odkaz na konfiguraci (https)",
+  "not available on this system (needs the Linux admin helper)": "na tomto systému není k dispozici (vyžaduje správcovského pomocníka na Linuxu)",
+  "none seen yet": "zatím žádný", "none yet (no traffic has gone through the tunnel?)": "zatím žádný (netekl tunelem žádný provoz?)",
+  ago: "zpět", "no handshake": "bez handshake", "no handshake for": "bez handshake už", "old: the tunnel may not be working": "starý: tunel možná nefunguje",
   "Kill switch is ON: traffic outside the VPN is blocked. Click to remove the rules.":
     "Kill switch je ZAPNUTÝ: provoz mimo VPN je blokován. Kliknutím pravidla odstraníte.",
   "Click for how to install.": "Klikněte pro návod k instalaci.",
